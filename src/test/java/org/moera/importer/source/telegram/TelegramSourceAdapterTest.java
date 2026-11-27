@@ -3,6 +3,7 @@ package org.moera.importer.source.telegram;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -58,6 +59,7 @@ class TelegramSourceAdapterTest {
         properties.setPollingInterval(Duration.ofMinutes(30));
         properties.setInactivePollingInterval(Duration.ofMinutes(10));
         adapter = new TelegramSourceAdapter(client, new TelegramMessageMapper(), properties);
+        ReflectionTestUtils.setField(adapter, "clock", Clock.systemUTC());
         meterRegistry = new SimpleMeterRegistry();
         ImportMetrics importMetrics = new ImportMetrics();
         ReflectionTestUtils.setField(importMetrics, "meterRegistry", meterRegistry);
@@ -407,6 +409,24 @@ class TelegramSourceAdapterTest {
     }
 
     @Test
+    void timestampsDeletionWhenTdlibEnqueuesItBeforeTheConsumerStarts() throws Exception {
+        adapter.initialize();
+        Instant before = Instant.now();
+        client.emit(new TdApi.UpdateDeleteMessages(-10077, new long[] {7, 8}, true, false));
+        Instant queuedBy = Instant.now();
+        List<SourceEvent> events = new ArrayList<>();
+        CountDownLatch delivered = new CountDownLatch(2);
+        adapter.start(event -> {
+            events.add(event);
+            delivered.countDown();
+        });
+        assertThat(delivered.await(5, TimeUnit.SECONDS)).isTrue();
+        var observedAt = ((SourceEvent.MessageDeleted) events.getFirst()).observedAt();
+        assertThat(observedAt).isBetween(before, queuedBy);
+        assertThat(((SourceEvent.MessageDeleted) events.getLast()).observedAt()).isEqualTo(observedAt);
+    }
+
+    @Test
     void rereadsChangedMessagesAndOnlyEmitsPermanentDeletions() throws Exception {
         client.messages.put(9L, message(-10077, 9, "updated"));
         List<SourceEvent> events = new ArrayList<>();
@@ -423,7 +443,11 @@ class TelegramSourceAdapterTest {
         assertThat(delivered.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(events.get(0)).isInstanceOf(SourceEvent.MessageChanged.class);
         assertThat(((SourceEvent.MessageChanged) events.get(0)).message().body()).isEqualTo("<p>updated</p>");
-        assertThat(events.get(1)).isEqualTo(new SourceEvent.MessageDeleted(SourceType.TELEGRAM, "-10077", "7"));
+        assertThat(events.get(1)).isInstanceOfSatisfying(SourceEvent.MessageDeleted.class, deleted -> {
+            assertThat(deleted.sourceType()).isEqualTo(SourceType.TELEGRAM);
+            assertThat(deleted.channelSourceId()).isEqualTo("-10077");
+            assertThat(deleted.messageSourceId()).isEqualTo("7");
+        });
     }
 
     @Test

@@ -23,6 +23,44 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class SchemaMigrationTest extends PostgresIntegrationTest {
 
     @Test
+    void deletionWindowImmediatelyProtectsDeliveredLegacyPostsAndStories() throws SQLException {
+        String schema = "deletion_window_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            flyway(schema, MigrationVersion.fromVersion("14")).migrate();
+            try (Connection connection = openConnection(); var statement = connection.createStatement()) {
+                statement.execute("SET search_path TO " + schema);
+                statement.execute("""
+                    INSERT INTO channels (source_type, source_uri, access_state, subscription_state)
+                    VALUES ('TELEGRAM', 'https://t.me/channel', 'GRANTED', 'ACTIVE');
+                    INSERT INTO destinations (node_name) VALUES ('node_0');
+                    INSERT INTO mirrors (channel_id, destination_id, feeds) VALUES (1, 1, ARRAY['timeline']);
+                    INSERT INTO publications (mirror_id, destination_post_id) VALUES (1, 'delivered'), (1, NULL);
+                    INSERT INTO publications (mirror_id, republish_node_name, republish_post_id)
+                    VALUES (1, 'original_0', 'original');
+                    INSERT INTO publication_stories (publication_id, feed_name, story_id) VALUES (3, 'timeline', 's1');
+                    INSERT INTO publications (mirror_id, republish_node_name, republish_post_id, republish_requested_at)
+                    VALUES (1, 'remote_0', 'awaiting', now());
+                    INSERT INTO messages (channel_id, source_id, published_at, source_body_hash, deleted)
+                    VALUES (1, 'message', now(), decode(repeat('01', 32), 'hex'), true);
+                    INSERT INTO publication_messages (publication_id, message_id, position)
+                    VALUES (1, 1, 0), (2, 1, 0), (3, 1, 0);
+                    """);
+                flyway(schema, null).migrate();
+                assertThat(queryStrings("SELECT id::text FROM " + schema
+                    + ".publications WHERE legacy_protection_cutoff IS NOT NULL"))
+                    .containsExactlyInAnyOrder("1", "3", "4");
+                assertThat(queryStrings("SELECT publication_id::text FROM " + schema
+                    + ".publication_message_states WHERE NOT deleted")).isEmpty();
+                statement.execute("UPDATE publication_messages SET deletion_cutoff = now()");
+                assertThat(queryStrings("SELECT publication_id::text FROM " + schema
+                    + ".publication_message_states WHERE NOT deleted")).containsExactlyInAnyOrder("1", "3");
+            }
+        } finally {
+            dropSchema(schema);
+        }
+    }
+
+    @Test
     void v012ExpandsExistingDestinationNamesWithoutChangingTheirIdentity() throws SQLException {
         String schema = "expanded_names_" + UUID.randomUUID().toString().replace("-", "");
         try {

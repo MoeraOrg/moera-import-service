@@ -13,6 +13,7 @@ import org.moera.importer.moera.MoeraOutcomeUnknownException;
 import org.moera.importer.moera.MoeraPermanentException;
 import org.moera.importer.moera.MoeraService;
 import org.moera.importer.moera.MoeraTemporaryException;
+import org.moera.importer.moera.RepublishedStories;
 import org.moera.importer.observability.ImportMetrics;
 import org.moera.importer.persistence.PublicationClaim;
 import org.moera.importer.persistence.PublicationContext;
@@ -48,11 +49,8 @@ public class PublicationRepublishProcessor {
 
     public void process(PublicationClaim claim, PublicationContext context) {
         RepublishState state = context.republish();
-        List<String> uris = context.members().stream().map(PublicationContext.Member::message)
-            .filter(message -> !message.deleted()).map(Message::externalSourceUri)
-            .filter(uri -> !ObjectUtils.isEmpty(uri) && !uri.isBlank()).distinct().toList();
-        boolean pinned = context.members().stream().map(PublicationContext.Member::message)
-            .anyMatch(message -> !message.deleted() && message.pinned());
+        List<String> uris = sourceUris(context);
+        boolean pinned = pinned(context);
         Map<String, String> stories = new LinkedHashMap<>(context.destinationStoryIds());
         Instant requestedAt = state.requestedAt();
         List<String> lookupUris = state.lookupUris();
@@ -85,7 +83,7 @@ public class PublicationRepublishProcessor {
         Instant deadline = requestedAt != null ? requestedAt.plus(RepublishState.MAX_WAIT) : null;
         boolean deleting = state.deleting() || uris.isEmpty();
         boolean discovering = deadline != null && !stories.keySet().containsAll(context.mirrorFeeds());
-        if (deleting) {
+        if (deleting && !stories.isEmpty()) {
             if (!publicationRepublishRepository.recordDeletion(claim.publicationId(), claim.processingToken())) {
                 log(claim, "stale_claim");
                 return;
@@ -93,21 +91,33 @@ public class PublicationRepublishProcessor {
             for (String storyId : stories.values()) {
                 moeraService.deleteStory(context.destination(), storyId);
             }
-        } else if (discovering) {
+        } else if (!deleting && discovering) {
             for (String storyId : stories.values()) {
                 moeraService.updateStorySources(context.destination(), storyId, uris);
             }
         }
         if (discovering && clock.instant().isBefore(deadline)) {
-            Map<String, String> found = moeraService.findRepublishedStories(context.destination(), state.nodeName(),
+            RepublishedStories found = moeraService.findRepublishedStories(context.destination(), state.nodeName(),
                 state.postingId(), lookupUris, context.mirrorFeeds());
-            mergeStories(stories, found);
-            if (!publicationRepublishRepository.saveStories(claim.publicationId(), claim.processingToken(), stories)) {
+            mergeStories(stories, found.storyIds());
+            if (!publicationRepublishRepository.saveStories(claim.publicationId(), claim.processingToken(), found)) {
                 log(claim, "stale_claim");
                 return;
             }
+            if (context.destinationStoryIds().isEmpty() && !stories.isEmpty()) {
+                // The first discovered story supplies the Moera creation time for any deletion observed meanwhile.
+                var refreshed = publicationRepository.loadContext(claim.publicationId(), claim.targetRevision());
+                uris = sourceUris(refreshed);
+                pinned = pinned(refreshed);
+                deleting = state.deleting() || uris.isEmpty();
+            }
         }
         if (deleting) {
+            if (context.destinationStoryIds().isEmpty() && !stories.isEmpty()
+                && !publicationRepublishRepository.recordDeletion(claim.publicationId(), claim.processingToken())) {
+                log(claim, "stale_claim");
+                return;
+            }
             deleteStories(claim, context, uris, stories, deadline);
             return;
         }
@@ -134,6 +144,17 @@ public class PublicationRepublishProcessor {
         complete(claim, requestedAt != null ? "republished" : "updated", publicationRepository.updated(
             claim.publicationId(), claim.processingToken(), claim.targetRevision(),
             new PublicationDestinationState(pinned, stories)));
+    }
+
+    private List<String> sourceUris(PublicationContext context) {
+        return context.members().stream().map(PublicationContext.Member::message)
+            .filter(message -> !message.deleted()).map(Message::externalSourceUri)
+            .filter(uri -> !ObjectUtils.isEmpty(uri) && !uri.isBlank()).distinct().toList();
+    }
+
+    private boolean pinned(PublicationContext context) {
+        return context.members().stream().map(PublicationContext.Member::message)
+            .anyMatch(message -> !message.deleted() && message.pinned());
     }
 
     private void updateDiscoveredStories(PublicationContext context, List<String> uris, Map<String, String> stories) {

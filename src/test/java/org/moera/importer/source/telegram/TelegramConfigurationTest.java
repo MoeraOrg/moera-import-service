@@ -1,5 +1,6 @@
 package org.moera.importer.source.telegram;
 
+import java.time.Clock;
 import java.util.Map;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -20,6 +21,7 @@ class TelegramConfigurationTest {
                 new MapPropertySource("test", Map.of("moera.telegram.enabled", "true"))
             );
             context.registerBean(TelegramProperties.class, TelegramProperties::new);
+            context.registerBean(Clock.class, Clock::systemUTC);
             context.registerBean(SimpleMeterRegistry.class, SimpleMeterRegistry::new);
             context.registerBean(ImportMetrics.class, ImportMetrics::new);
             context.register(TelegramConfiguration.class, TelegramMessageMapper.class);

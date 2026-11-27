@@ -2,6 +2,7 @@ package org.moera.importer.source.telegram;
 
 import java.net.URI;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -51,11 +52,14 @@ public class TelegramSourceAdapter implements SourceAdapter {
     private final TelegramMessageMapper mapper;
     private final TelegramProperties properties;
     private final TelegramMediaDownloader mediaDownloader;
-    private final BlockingQueue<TdApi.Update> updateQueue = new LinkedBlockingQueue<>();
+    private final BlockingQueue<ReceivedUpdate> updateQueue = new LinkedBlockingQueue<>();
     private final Map<Long, Boolean> activeSupergroupMembership = new LinkedHashMap<>();
     private ExecutorService updateExecutor;
     private boolean clientInitialized;
     private volatile boolean running;
+
+    @Inject
+    private Clock clock;
 
     @Inject
     private ImportMetrics importMetrics;
@@ -335,7 +339,7 @@ public class TelegramSourceAdapter implements SourceAdapter {
             return;
         }
         try {
-            client.start(updateQueue::add);
+            client.start(update -> updateQueue.add(new ReceivedUpdate(update, clock.instant())));
             clientInitialized = true;
         } catch (RuntimeException e) {
             client.close();
@@ -358,7 +362,8 @@ public class TelegramSourceAdapter implements SourceAdapter {
     private void consumeUpdates(SourceEventSink sink) {
         while (running) {
             try {
-                handleUpdate(updateQueue.take(), sink);
+                ReceivedUpdate received = updateQueue.take();
+                handleUpdate(received.update(), received.observedAt(), sink);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -369,7 +374,7 @@ public class TelegramSourceAdapter implements SourceAdapter {
         }
     }
 
-    private void handleUpdate(TdApi.Update update, SourceEventSink sink) {
+    private void handleUpdate(TdApi.Update update, Instant observedAt, SourceEventSink sink) {
         switch (update) {
             case TdApi.UpdateNewMessage changed -> {
                 if (isMetadataMessage(changed.message)) {
@@ -385,7 +390,7 @@ public class TelegramSourceAdapter implements SourceAdapter {
             case TdApi.UpdateDeleteMessages deleted when deleted.isPermanent && !deleted.fromCache -> {
                 for (long messageId : deleted.messageIds) {
                     sink.accept(new SourceEvent.MessageDeleted(
-                        SourceType.TELEGRAM, Long.toString(deleted.chatId), Long.toString(messageId)
+                        SourceType.TELEGRAM, Long.toString(deleted.chatId), Long.toString(messageId), observedAt
                     ));
                 }
             }
@@ -486,6 +491,9 @@ public class TelegramSourceAdapter implements SourceAdapter {
         } catch (NumberFormatException e) {
             throw new SourcePermanentException("Invalid Telegram chat ID", e);
         }
+    }
+
+    private record ReceivedUpdate(TdApi.Update update, Instant observedAt) {
     }
 
     private static ObjectNode objectNode() {

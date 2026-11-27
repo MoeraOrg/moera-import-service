@@ -67,12 +67,14 @@ class SourceEventProcessorTest {
 
     @Test
     void marksLiveDeletion() {
+        Instant observedAt = Instant.parse("2026-10-01T12:00:00Z");
         sourceEventProcessor.accept(new SourceEvent.MessageDeleted(
-            SourceType.TELEGRAM, "channel-1", "message-1"
+            SourceType.TELEGRAM, "channel-1", "message-1", observedAt
         ));
 
         assertThat(messageRepository.deletedChannelId).isEqualTo(17);
         assertThat(messageRepository.deletedSourceId).isEqualTo("message-1");
+        assertThat(messageRepository.deletedAt).isEqualTo(observedAt);
         assertThat(meterRegistry.get("message_revisions_total").tag("result", "deleted")
             .counter().count()).isEqualTo(1);
     }
@@ -186,6 +188,7 @@ class SourceEventProcessorTest {
         private boolean pollIngested;
         private long deletedChannelId;
         private String deletedSourceId;
+        private Instant deletedAt;
 
         @Override
         public IngestResult ingest(long channelId, SourceMessage message) {
@@ -195,9 +198,10 @@ class SourceEventProcessorTest {
         }
 
         @Override
-        public boolean markDeleted(long channelId, String sourceMessageId) {
+        public boolean markDeleted(long channelId, String sourceMessageId, Instant observedAt) {
             deletedChannelId = channelId;
             deletedSourceId = sourceMessageId;
+            deletedAt = observedAt;
             return true;
         }
 

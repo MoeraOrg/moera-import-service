@@ -1,6 +1,7 @@
 package org.moera.importer.config;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -11,10 +12,32 @@ import org.springframework.core.env.PropertySourcesPropertyResolver;
 import org.springframework.core.io.ClassPathResource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ApplicationConfigurationTest {
 
     private static final String VALID_KEY = "0".repeat(63) + "1";
+
+    @Test
+    void deletionWindowDefaultsToOneDayAndCanBeOverridden() throws IOException {
+        MutablePropertySources sources = new MutablePropertySources();
+        new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yml"))
+            .forEach(sources::addLast);
+        var resolver = new PropertySourcesPropertyResolver(sources);
+
+        assertThat(resolver.getProperty("moera.delivery.deletion-window")).isEqualTo("24h");
+        sources.addFirst(new MapPropertySource("environment", Map.of("MOERA_DELETION_WINDOW", "30m")));
+        assertThat(resolver.getProperty("moera.delivery.deletion-window")).isEqualTo("30m");
+    }
+
+    @Test
+    void deletionWindowAllowsImmediateProtectionAndRejectsNegativeDurations() {
+        var properties = new DeliveryProperties();
+        properties.setDeletionWindow(Duration.ZERO);
+        properties.validate();
+        properties.setDeletionWindow(Duration.ofSeconds(-1));
+        assertThatThrownBy(properties::validate).isInstanceOf(IllegalStateException.class);
+    }
 
     @Test
     void telegramSwitchesUseTelegramEnvironmentVariables() throws IOException {

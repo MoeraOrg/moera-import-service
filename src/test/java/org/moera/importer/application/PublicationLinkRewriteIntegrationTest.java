@@ -1,6 +1,7 @@
 package org.moera.importer.application;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -229,7 +230,7 @@ class PublicationLinkRewriteIntegrationTest extends PostgresIntegrationTest {
         @Override
         public CreatedPosting createPost(Destination destination, PublicationPayload payload) {
             this.payload = payload;
-            return new CreatedPosting("created-post", Map.of());
+            return new CreatedPosting("created-post", Instant.now(), Map.of());
         }
 
         @Override

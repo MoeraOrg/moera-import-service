@@ -1,5 +1,6 @@
 package org.moera.importer.source;
 
+import java.time.Instant;
 import java.util.Objects;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -18,13 +19,14 @@ public sealed interface SourceEvent {
 
     }
 
-    record MessageDeleted(SourceType sourceType, String channelSourceId, String messageSourceId)
+    record MessageDeleted(SourceType sourceType, String channelSourceId, String messageSourceId, Instant observedAt)
         implements SourceEvent {
 
         public MessageDeleted {
             Objects.requireNonNull(sourceType, "sourceType");
             Objects.requireNonNull(channelSourceId, "channelSourceId");
             Objects.requireNonNull(messageSourceId, "messageSourceId");
+            Objects.requireNonNull(observedAt, "observedAt");
         }
 
     }

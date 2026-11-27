@@ -92,12 +92,16 @@ public class JooqMappings {
     }
 
     public Message message(MessagesRecord record) {
+        return message(record, record.getDeleted());
+    }
+
+    public Message message(MessagesRecord record, boolean deleted) {
         return new Message(
             record.getId(),
             record.getChannelId(),
             record.getSourceId(),
             record.getRevision(),
-            record.getDeleted(),
+            deleted,
             record.getPinned(),
             instant(record.getPublishedAt()),
             record.getBody(),

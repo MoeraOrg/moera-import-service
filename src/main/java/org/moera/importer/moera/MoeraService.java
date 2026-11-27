@@ -229,7 +229,7 @@ public class MoeraService {
                     }
                 }
             }
-            return new CreatedPosting(created.getId(), storyIds);
+            return new CreatedPosting(created.getId(), Instant.ofEpochSecond(created.getCreatedAt()), storyIds);
         } catch (MoeraNodeException e) {
             throw mutatingFailure("Moera posting creation outcome is unknown", e);
         }
@@ -403,7 +403,7 @@ public class MoeraService {
         }
     }
 
-    public Map<String, String> findRepublishedStories(
+    public RepublishedStories findRepublishedStories(
         Destination destination,
         String nodeName,
         String postingId,
@@ -412,6 +412,7 @@ public class MoeraService {
     ) {
         MoeraNode moeraNode = moeraClientFactory.create(destination);
         Map<String, String> stories = new LinkedHashMap<>();
+        Instant createdAt = null;
         try {
             for (String uri : externalSourceUris) {
                 StoryInfo[] found = moeraNode.getStoriesByExternalSource(uri);
@@ -428,9 +429,13 @@ public class MoeraService {
                     if (previous != null && !previous.equals(story.getId())) {
                         throw new MoeraPermanentException("Multiple republished stories match the same feed", null);
                     }
+                    Instant storyCreatedAt = Instant.ofEpochSecond(story.getCreatedAt());
+                    if (createdAt == null || storyCreatedAt.isBefore(createdAt)) {
+                        createdAt = storyCreatedAt;
+                    }
                 }
             }
-            return Map.copyOf(stories);
+            return new RepublishedStories(stories, createdAt);
         } catch (MoeraNodeException e) {
             throw externalFailure("Cannot find republished Moera stories", e);
         }

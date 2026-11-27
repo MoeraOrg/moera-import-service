@@ -89,7 +89,7 @@ class PublicationProcessorTest {
     void createsNonEmptyPublicationAndPersistsPostingStoriesAndPin() {
         publicationRepository.context = context(null, destinationState(null, Map.of()), "Body", true, false);
         moeraService.createdPosting = new CreatedPosting(
-            "posting-1", linkedMap("timeline", "story-1", "news", "story-2")
+            "posting-1", NOW, linkedMap("timeline", "story-1", "news", "story-2")
         );
 
         publicationProcessor.process(claim());
@@ -331,7 +331,7 @@ class PublicationProcessorTest {
         assertThat(destinationState.storyIds().keySet()).containsExactlyElementsOf(expectedOrder);
         assertThat(context("posting-1", destinationState, "Body", false, false)
             .destinationStoryIds().keySet()).containsExactlyElementsOf(expectedOrder);
-        assertThat(new CreatedPosting("posting-1", stories).storyIds().keySet())
+        assertThat(new CreatedPosting("posting-1", NOW, stories).storyIds().keySet())
             .containsExactlyElementsOf(expectedOrder);
     }
 
@@ -447,16 +447,10 @@ class PublicationProcessorTest {
         }
 
         @Override
-        public boolean created(
-            long publicationId,
-            UUID token,
-            int targetRevision,
-            String postingId,
-            PublicationDestinationState destinationState
-        ) {
+        public boolean created(PublicationContext sent, UUID token, CreatedPosting created, boolean pinned) {
             completion = "created";
-            this.postingId = postingId;
-            this.destinationState = destinationState;
+            postingId = created.postingId();
+            destinationState = new PublicationDestinationState(pinned, created.storyIds());
             return true;
         }
 
@@ -542,7 +536,7 @@ class PublicationProcessorTest {
         private DestinationCapabilities capabilities = new DestinationCapabilities(
             1000, List.of(SourceFormat.HTML)
         );
-        private CreatedPosting createdPosting = new CreatedPosting("posting-1", Map.of());
+        private CreatedPosting createdPosting = new CreatedPosting("posting-1", NOW, Map.of());
         private RuntimeException createFailure;
         private RuntimeException updateFailure;
         private RuntimeException storyFailure;

@@ -35,6 +35,7 @@ import static org.moera.importer.persistence.jooq.tables.Messages.MESSAGES;
 import static org.moera.importer.persistence.jooq.tables.Mirrors.MIRRORS;
 import static org.moera.importer.persistence.jooq.tables.PublicationMedia.PUBLICATION_MEDIA;
 import static org.moera.importer.persistence.jooq.tables.PublicationMessages.PUBLICATION_MESSAGES;
+import static org.moera.importer.persistence.jooq.tables.PublicationMessageStates.PUBLICATION_MESSAGE_STATES;
 import static org.moera.importer.persistence.jooq.tables.Publications.PUBLICATIONS;
 
 @Repository
@@ -365,6 +366,10 @@ public class PublicationMediaRepository {
     }
 
     public void synchronizeForPublication(long publicationId) {
+        synchronizeForPublication(publicationId, List.of());
+    }
+
+    void synchronizeForPublication(long publicationId, List<PublicationContext.DeliveredMedia> sentMedia) {
         if (dslContext.fetchExists(dslContext.selectOne().from(PUBLICATIONS)
             .where(PUBLICATIONS.ID.eq(publicationId))
             .and(PUBLICATIONS.REPUBLISH_NODE_NAME.isNotNull().or(PUBLICATIONS.REPUBLISH_OWNER_ID.isNotNull())))) {
@@ -381,6 +386,22 @@ public class PublicationMediaRepository {
             .and(PUBLICATION_MEDIA.MEDIA_ID.notIn(effectiveMediaIds))
             .execute();
 
+        for (var sent : sentMedia) {
+            long mediaId = sent.media().id();
+            if (effectiveMediaIds.contains(mediaId) && !existingMediaIds.contains(mediaId)
+                && dslContext.fetchExists(MEDIA, MEDIA.ID.eq(mediaId)
+                    .and(MEDIA.SOURCE_HASH.eq(sent.media().sourceHash())))) {
+                dslContext.insertInto(PUBLICATION_MEDIA)
+                    .set(PUBLICATION_MEDIA.PUBLICATION_ID, publicationId)
+                    .set(PUBLICATION_MEDIA.MEDIA_ID, mediaId)
+                    .set(PUBLICATION_MEDIA.STATUS, UPLOADED)
+                    .set(PUBLICATION_MEDIA.DESTINATION_MEDIA_ID, sent.destinationMediaId())
+                    .set(PUBLICATION_MEDIA.DESTINATION_HASH, sent.destinationMediaHash())
+                    .execute();
+                existingMediaIds.add(mediaId);
+            }
+        }
+
         Instant now = clock.instant();
         effectiveMediaIds.stream()
             .filter(mediaId -> !existingMediaIds.contains(mediaId))
@@ -394,12 +415,11 @@ public class PublicationMediaRepository {
 
     private Set<Long> effectiveMediaIds(long publicationId) {
         var previewRows = dslContext.select(MESSAGE_LINK_PREVIEWS.URL, MESSAGE_LINK_PREVIEWS.IMAGE_MEDIA_ID)
-            .from(PUBLICATION_MESSAGES)
-            .join(MESSAGES).on(PUBLICATION_MESSAGES.MESSAGE_ID.eq(MESSAGES.ID))
-            .join(MESSAGE_LINK_PREVIEWS).on(MESSAGE_LINK_PREVIEWS.MESSAGE_ID.eq(MESSAGES.ID))
-            .where(PUBLICATION_MESSAGES.PUBLICATION_ID.eq(publicationId))
-            .and(MESSAGES.DELETED.isFalse())
-            .orderBy(PUBLICATION_MESSAGES.POSITION, MESSAGE_LINK_PREVIEWS.POSITION)
+            .from(PUBLICATION_MESSAGE_STATES)
+            .join(MESSAGE_LINK_PREVIEWS).on(MESSAGE_LINK_PREVIEWS.MESSAGE_ID.eq(PUBLICATION_MESSAGE_STATES.MESSAGE_ID))
+            .where(PUBLICATION_MESSAGE_STATES.PUBLICATION_ID.eq(publicationId))
+            .and(PUBLICATION_MESSAGE_STATES.DELETED.isFalse())
+            .orderBy(PUBLICATION_MESSAGE_STATES.POSITION, MESSAGE_LINK_PREVIEWS.POSITION)
             .fetch();
         Set<Long> previewMediaIds = new HashSet<>();
         Set<Long> effectivePreviewMediaIds = new HashSet<>();
@@ -416,12 +436,11 @@ public class PublicationMediaRepository {
 
         Set<Long> result = new LinkedHashSet<>();
         dslContext.select(MEDIA.ID)
-            .from(PUBLICATION_MESSAGES)
-            .join(MESSAGES).on(PUBLICATION_MESSAGES.MESSAGE_ID.eq(MESSAGES.ID))
-            .join(MEDIA).on(MEDIA.MESSAGE_ID.eq(MESSAGES.ID))
-            .where(PUBLICATION_MESSAGES.PUBLICATION_ID.eq(publicationId))
-            .and(MESSAGES.DELETED.isFalse())
-            .orderBy(PUBLICATION_MESSAGES.POSITION, MEDIA.POSITION)
+            .from(PUBLICATION_MESSAGE_STATES)
+            .join(MEDIA).on(MEDIA.MESSAGE_ID.eq(PUBLICATION_MESSAGE_STATES.MESSAGE_ID))
+            .where(PUBLICATION_MESSAGE_STATES.PUBLICATION_ID.eq(publicationId))
+            .and(PUBLICATION_MESSAGE_STATES.DELETED.isFalse())
+            .orderBy(PUBLICATION_MESSAGE_STATES.POSITION, MEDIA.POSITION)
             .fetch(MEDIA.ID)
             .stream()
             .filter(mediaId -> !previewMediaIds.contains(mediaId) || effectivePreviewMediaIds.contains(mediaId))

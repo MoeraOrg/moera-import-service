@@ -24,6 +24,7 @@ import org.moera.importer.moera.MoeraClientFactory;
 import org.moera.importer.moera.MoeraOutcomeUnknownException;
 import org.moera.importer.moera.MoeraPermanentException;
 import org.moera.importer.moera.MoeraService;
+import org.moera.importer.moera.RepublishedStories;
 import org.moera.importer.moera.MoeraTemporaryException;
 import org.moera.importer.observability.ImportMetrics;
 import org.moera.importer.persistence.PublicationClaim;
@@ -75,6 +76,8 @@ class PublicationRepublishProcessorTest {
         publicationRepository = mock(PublicationRepository.class);
         publicationRepublishRepository = mock(PublicationRepublishRepository.class);
         moeraService = mock(MoeraService.class);
+        when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
+            .thenReturn(new RepublishedStories(Map.of(), null));
         importMetrics = mock(ImportMetrics.class);
         publicationPayloadBuilder = mock(PublicationPayloadBuilder.class);
         var republishProcessor = new PublicationRepublishProcessor();
@@ -184,7 +187,8 @@ class PublicationRepublishProcessorTest {
 
         var order = inOrder(publicationRepublishRepository, moeraService, publicationRepository);
         order.verify(moeraService).findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList());
-        order.verify(publicationRepublishRepository).saveStories(17, claim.processingToken(), STORIES);
+        order.verify(publicationRepublishRepository).saveStories(17, claim.processingToken(),
+            new RepublishedStories(STORIES, NOW));
         order.verify(publicationRepublishRepository).clearRequest(17, claim.processingToken());
         verify(moeraService).updateStorySources(destination, "story-1", List.of(FIRST_URI, SECOND_URI));
         verify(moeraService).updateStorySources(destination, "story-2", List.of(FIRST_URI, SECOND_URI));
@@ -200,7 +204,8 @@ class PublicationRepublishProcessorTest {
 
         publicationProcessor.process(claim);
 
-        verify(publicationRepublishRepository).saveStories(17, claim.processingToken(), Map.of("timeline", "story-1"));
+        verify(publicationRepublishRepository).saveStories(17, claim.processingToken(),
+            new RepublishedStories(Map.of("timeline", "story-1"), NOW));
         verify(publicationRepublishRepository).awaitStories(17, claim.processingToken(), NOW.plusSeconds(15));
         verify(publicationRepository, never()).updated(anyLong(), any(), anyInt(), any());
         verify(moeraService).updateStorySources(destination, "story-1", List.of(FIRST_URI, SECOND_URI));
@@ -374,7 +379,7 @@ class PublicationRepublishProcessorTest {
 
     private void found(Map<String, String> stories) {
         when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
-            .thenReturn(stories);
+            .thenReturn(new RepublishedStories(stories, NOW));
     }
 
     private void useContext(Instant requestedAt, Map<String, String> stories, boolean deleted) {

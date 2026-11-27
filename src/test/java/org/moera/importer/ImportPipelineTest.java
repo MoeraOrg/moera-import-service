@@ -255,7 +255,7 @@ class ImportPipelineTest extends PostgresIntegrationTest {
         assertThat(fakeMoeraService.updatedPayloads.getFirst().pinned()).isTrue();
 
         sourceEventProcessor.accept(new SourceEvent.MessageDeleted(
-            SourceType.TELEGRAM, CHANNEL_SOURCE_ID, FIRST_MESSAGE_ID
+            SourceType.TELEGRAM, CHANNEL_SOURCE_ID, FIRST_MESSAGE_ID, testClock.instant()
         ));
 
         assertThat(messageRevision(FIRST_MESSAGE_ID)).isEqualTo(2);
@@ -267,13 +267,17 @@ class ImportPipelineTest extends PostgresIntegrationTest {
         assertThat(fakeMoeraService.updatedPayloads.get(1).bodySrc().getText()).isEqualTo("<p>Second</p>");
         assertThat(fakeMoeraService.updatedPayloads.get(1).pinned()).isFalse();
 
+        testClock.advance(Duration.ofHours(24).minusNanos(1));
+        Instant deletedAt = testClock.instant();
+        testClock.advance(Duration.ofMinutes(1));
         sourceEventProcessor.accept(new SourceEvent.MessageDeleted(
-            SourceType.TELEGRAM, CHANNEL_SOURCE_ID, SECOND_MESSAGE_ID
+            SourceType.TELEGRAM, CHANNEL_SOURCE_ID, SECOND_MESSAGE_ID, deletedAt
         ));
 
         assertThat(messageRevision(SECOND_MESSAGE_ID)).isOne();
         assertThat(publicationRevision()).containsExactly(3, 2);
         assertThat(publicationMembership(publicationId)).isEqualTo(originalMembership);
+        testClock.advance(Duration.ofHours(2));
         processPublication();
 
         assertThat(publicationRevision()).containsExactly(3, 3);
@@ -300,6 +304,45 @@ class ImportPipelineTest extends PostgresIntegrationTest {
             "delete"
         );
         assertThat(recordingDestinationRepository.acquisitions).isEqualTo(1);
+    }
+
+    @Test
+    void retainsDeletedMemberAndItsMediaThroughLaterEditsAtTheWindowBoundary() {
+        PipelineIds ids = insertPipeline();
+        sourceEventProcessor.accept(new SourceEvent.MessageChanged(
+            SourceType.TELEGRAM, CHANNEL_SOURCE_ID, firstMessage(true, SHARED_PREVIEW_URL, hash(1))
+        ));
+        sourceEventProcessor.accept(new SourceEvent.MessageChanged(SourceType.TELEGRAM, CHANNEL_SOURCE_ID,
+            secondMessage()));
+        publicationBuilder.build(ids.mirrorId());
+        processMediaBatch();
+        testClock.advance(Duration.ofSeconds(10));
+        processMediaBatch();
+        testClock.advance(Duration.ofSeconds(10));
+        processMediaBatch();
+        processPublication();
+        long publicationId = dslContext.selectFrom(PUBLICATIONS).fetchSingle().getId();
+
+        testClock.advance(Duration.ofHours(24));
+        sourceEventProcessor.accept(new SourceEvent.MessageDeleted(SourceType.TELEGRAM, CHANNEL_SOURCE_ID,
+            FIRST_MESSAGE_ID, testClock.instant()));
+
+        assertThat(publicationRepository.claimReady(1, LEASE)).isEmpty();
+        assertThat(effectiveMediaSourceIds(publicationId)).containsExactly("preview-one", "video");
+        sourceEventProcessor.accept(new SourceEvent.MessageChanged(SourceType.TELEGRAM, CHANNEL_SOURCE_ID,
+            message(SECOND_MESSAGE_ID, false, NOW.minusSeconds(90), "<p>Edited</p>", hash(8), List.of(), List.of())));
+        processPublication();
+        assertThat(fakeMoeraService.updatedPayloads).singleElement().satisfies(payload -> {
+            assertThat(payload.bodySrc().getText()).isEqualTo("<p>First</p><p>Edited</p>");
+            assertThat(payload.pinned()).isTrue();
+            assertThat(payload.bodySrc().getLinkPreviews()).hasSize(1);
+            assertThat(payload.media()).hasSize(2);
+        });
+
+        sourceEventProcessor.accept(new SourceEvent.MessageDeleted(SourceType.TELEGRAM, CHANNEL_SOURCE_ID,
+            SECOND_MESSAGE_ID, testClock.instant()));
+        assertThat(publicationRepository.claimReady(1, LEASE)).isEmpty();
+        assertThat(dslContext.selectFrom(PUBLICATIONS).fetchSingle().getDestinationPostId()).isEqualTo("posting-1");
     }
 
     @Test
@@ -618,6 +661,9 @@ class ImportPipelineTest extends PostgresIntegrationTest {
 
     static class FakeMoeraService extends MoeraService {
 
+        @Inject
+        private TestClock testClock;
+
         private final List<String> operations = new ArrayList<>();
         private final List<String> uploadedMedia = new ArrayList<>();
         private final List<PublicationPayload> createdPayloads = new ArrayList<>();
@@ -670,7 +716,7 @@ class ImportPipelineTest extends PostgresIntegrationTest {
             createdPayloads.add(payload);
             Map<String, String> stories = new LinkedHashMap<>();
             stories.put("timeline", "story-1");
-            return new CreatedPosting("posting-1", stories);
+            return new CreatedPosting("posting-1", testClock.instant(), stories);
         }
 
         @Override

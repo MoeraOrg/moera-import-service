@@ -70,6 +70,7 @@ moera:
     readiness-timeout: ${TELEGRAM_READINESS_TIMEOUT:30s}
     login-timeout: ${TELEGRAM_LOGIN_TIMEOUT:10m}
   delivery:
+    deletion-window: ${MOERA_DELETION_WINDOW:24h}
     create-rate:
       count: ${MOERA_CREATE_RATE_COUNT:10}
       period: ${MOERA_CREATE_RATE_PERIOD:1m}

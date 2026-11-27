@@ -80,6 +80,8 @@ class MoeraRepublishServiceTest {
         StoryInfo wrongPost = story("wrong-post", "timeline", "original_0", "other-post");
         StoryInfo wrongFeed = story("wrong-feed", "news", "original_0", "original-post");
         StoryInfo correct = story("story-1", "timeline", "original_0", "original-post");
+        correct.setCreatedAt(NOW.getEpochSecond());
+        correct.setPublishedAt(NOW.minusSeconds(86400).getEpochSecond());
         when(moeraNode.getStoriesByExternalSource(URI))
             .thenReturn(new StoryInfo[] { unrelated, wrongPost, wrongFeed });
         when(moeraNode.getStoriesByExternalSource("https://t.me/forwarding/11"))
@@ -88,7 +90,8 @@ class MoeraRepublishServiceTest {
         var found = moeraService.findRepublishedStories(destination, "original_0", "original-post",
             List.of(URI, "https://t.me/forwarding/11"), List.of("timeline"));
 
-        assertThat(found).containsOnlyKeys("timeline").containsEntry("timeline", "story-1");
+        assertThat(found.storyIds()).containsOnlyKeys("timeline").containsEntry("timeline", "story-1");
+        assertThat(found.createdAt()).isEqualTo(NOW);
     }
 
     @Test
@@ -98,7 +101,7 @@ class MoeraRepublishServiceTest {
         when(moeraNode.getStoriesByExternalSource(URI)).thenReturn(new StoryInfo[] { story });
 
         assertThat(moeraService.findRepublishedStories(destination, "forwarding_0", "local-post",
-            List.of(URI), List.of("timeline"))).containsEntry("timeline", "local-story");
+            List.of(URI), List.of("timeline")).storyIds()).containsEntry("timeline", "local-story");
     }
 
     @Test

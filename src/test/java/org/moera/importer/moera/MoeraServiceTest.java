@@ -356,13 +356,15 @@ class MoeraServiceTest {
     void createsPostingSynchronouslyAndReturnsStoryIds() throws Exception {
         PostingInfo created = new PostingInfo();
         created.setId("posting-id");
+        created.setCreatedAt(NOW.minusSeconds(2).getEpochSecond());
         created.setFeedReferences(List.of(feedReference("timeline", "story-id")));
         when(moeraNode.createPosting(any())).thenReturn(created);
         PublicationPayload payload = payload();
 
         CreatedPosting result = moeraService.createPost(destination, payload);
 
-        assertThat(result).isEqualTo(new CreatedPosting("posting-id", java.util.Map.of("timeline", "story-id")));
+        assertThat(result).isEqualTo(new CreatedPosting("posting-id", NOW.minusSeconds(2),
+            java.util.Map.of("timeline", "story-id")));
         ArgumentCaptor<PostingText> posting = ArgumentCaptor.forClass(PostingText.class);
         verify(moeraNode).createPosting(posting.capture());
         assertThat(posting.getValue().getBodySrc()).isSameAs(payload.bodySrc());

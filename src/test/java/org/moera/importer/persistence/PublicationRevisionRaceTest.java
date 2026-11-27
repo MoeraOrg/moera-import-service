@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.moera.importer.application.FailureSeries;
 import org.moera.importer.model.BodyFormat;
 import org.moera.importer.model.Message;
+import org.moera.importer.moera.CreatedPosting;
 import org.moera.importer.source.SourceLinkPreview;
 import org.moera.importer.source.SourceMedia;
 import org.moera.importer.source.SourceMessage;
@@ -319,6 +320,29 @@ class PublicationRevisionRaceTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void retainsUploadedAttachmentWhenTheCreateResponseArrivesAfterAProtectedDeletion() {
+        Fixture fixture = insertFixture();
+        publicationRepository.create(fixture.mirrorId(), messageRepository.findUnassignedForMirror(fixture.mirrorId()));
+        dslContext.update(PUBLICATION_MEDIA)
+            .set(PUBLICATION_MEDIA.STATUS, UPLOADED)
+            .set(PUBLICATION_MEDIA.DESTINATION_MEDIA_ID, "upload")
+            .set(PUBLICATION_MEDIA.DESTINATION_HASH, "hash")
+            .setNull(PUBLICATION_MEDIA.NEXT_ATTEMPT_AT).execute();
+        var claim = publicationRepository.claimReady(1, Duration.ofMinutes(5)).getFirst();
+        var sent = publicationRepository.loadContext(claim.publicationId(), claim.targetRevision());
+        assertThat(sent.media()).hasSize(1);
+
+        messageRepository.markDeleted(sent.members().getFirst().message().channelId(), "message-1");
+        assertThat(publicationRepository.created(sent, claim.processingToken(),
+            new CreatedPosting("post", Instant.now().minus(Duration.ofDays(2)), Map.of()), false)).isTrue();
+
+        var next = publicationRepository.loadContext(claim.publicationId(), claim.targetRevision() + 1);
+        assertThat(next.members().getFirst().message().deleted()).isFalse();
+        assertThat(next.media()).extracting(PublicationContext.DeliveredMedia::destinationMediaId)
+            .containsExactly("upload");
+    }
+
+    @Test
     void createAndDeleteCompletionsPersistDestinationStateConditionallyByToken() {
         Fixture fixture = insertFixture();
         long publicationId = insertPublication(
@@ -330,14 +354,13 @@ class PublicationRevisionRaceTest extends PostgresIntegrationTest {
             null
         );
         PublicationClaim createClaim = publicationRepository.claimReady(1, Duration.ofMinutes(5)).getFirst();
-        var createdState = new PublicationDestinationState(true, Map.of("timeline", "story-1"));
+        Instant createdAt = Instant.parse("2026-10-03T11:00:00Z");
 
         boolean created = publicationRepository.created(
-            publicationId,
+            publicationRepository.loadContext(publicationId, createClaim.targetRevision()),
             createClaim.processingToken(),
-            createClaim.targetRevision(),
-            "posting-1",
-            createdState
+            new CreatedPosting("posting-1", createdAt, Map.of("timeline", "story-1")),
+            true
         );
 
         assertThat(created).isTrue();
@@ -345,6 +368,7 @@ class PublicationRevisionRaceTest extends PostgresIntegrationTest {
             .where(PUBLICATIONS.ID.eq(publicationId))
             .fetchSingle();
         assertThat(afterCreate.getDestinationPostId()).isEqualTo("posting-1");
+        assertThat(afterCreate.getDestinationCreatedAt().toInstant()).isEqualTo(createdAt);
         assertThat(afterCreate.getDestinationPinned()).isTrue();
         assertThat(dslContext.selectFrom(PUBLICATION_STORIES).fetchSingle().getStoryId()).isEqualTo("story-1");
         assertThat(afterCreate.getPublishedRevision()).isEqualTo(1);
@@ -376,6 +400,7 @@ class PublicationRevisionRaceTest extends PostgresIntegrationTest {
             .where(PUBLICATIONS.ID.eq(publicationId))
             .fetchSingle();
         assertThat(afterDelete.getDestinationPostId()).isNull();
+        assertThat(afterDelete.getDestinationCreatedAt()).isNull();
         assertThat(afterDelete.getDestinationPinned()).isNull();
         assertThat(dslContext.fetchCount(PUBLICATION_STORIES)).isZero();
         assertThat(afterDelete.getPublishedRevision()).isEqualTo(2);

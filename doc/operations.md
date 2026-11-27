@@ -368,12 +368,19 @@ The default flow-control settings and their environment overrides are:
 | Publication concurrency | 4 | `MOERA_PUBLICATION_CONCURRENCY` |
 | Moera creates per period, per destination | 10 | `MOERA_CREATE_RATE_COUNT` |
 | Moera create-rate period | 1 minute | `MOERA_CREATE_RATE_PERIOD` |
+| Telegram deletion window after Moera creation | 24 hours | `MOERA_DELETION_WINDOW` |
 
 The default create rate is therefore one new posting every six seconds for each destination. All destinations use the
 same configured rate but keep independent durable positions in PostgreSQL, so a busy or failing destination does not
 consume another destination's slots and a restart does not reset the rate. The slot is consumed immediately before a
 first `createPost` call. Posting updates and deletes, story changes, capability lookup, and media upload are not rate
 limited.
+
+Set `moera.delivery.deletion-window` in `application.yml` or set the environment override, for example
+`MOERA_DELETION_WINDOW=48h`. The importer compares the time it receives a Telegram deletion with the creation time
+of the post or republished feed stories on each Moera destination. At the deadline and afterward it keeps the post,
+including the deleted member's content in a group and the source link on a republish. Set `0s` for immediate
+protection. Posts and republished stories already delivered before the upgrade are protected from new deletions.
 
 Workflow concurrency limits are local to one service process and reserve capacity before database claims. They bound
 active channel, grouping, media, and publication work independently; changing one workflow limit does not change the
@@ -486,7 +493,8 @@ posting retains the original channel's URLs.
 
 Forward another message belonging to the same original grouped posting. A new publication links to the existing
 `republish_owner_id`, and that owner's stories acquire the new URL without another republish. Editing forwarded
-content does not issue a posting update. Deleting a forward removes its URL; deleting the last URL deletes the stories.
+content does not issue a posting update. During the deletion window, deleting a forward removes its URL and deleting
+the last URL deletes the stories. Afterward the stories retain their URLs.
 `republish_deleting = true` indicates cleanup that will resume after failure or restart before handling a later forward.
 
 Discovery stops after 30 minutes with a diagnostic in `last_error` and automatic scheduling disabled after pending

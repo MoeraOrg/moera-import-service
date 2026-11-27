@@ -584,7 +584,10 @@ For an observed source message:
 5. If unchanged, keep the existing revision.
 6. If body, link previews, media, pinning, or deletion state changed, update the stored state and increment `revision`.
 
-Deletion is represented by another revision with `deleted = true`.
+Deletion is represented by another revision with `deleted = true`. The last known body, media, and previews remain
+available to destinations that retain this message. Each existing membership records the cutoff for this deletion,
+when its delivery exists or is in progress. The importer subtracts the configured window from the observation time.
+For live Telegram updates the adapter timestamps the entire deletion batch in the TDLib callback, before queueing it.
 
 Source-native revision IDs/timestamps may remain in `source_data`, but do not define the service-owned revision counter.
 
@@ -693,8 +696,8 @@ regrouping/reconciliation.
 
 A late message forms part of a new publication even if hindsight suggests it could have belonged to an old one.
 
-Edits/deletions of existing members change the publication revision but not membership. Republished forwards ignore
-content and pin edits; only deletion-state and source-URL changes revise their republish owner.
+Edits and eligible deletions of existing members change the publication revision while preserving membership. For
+republished forwards, eligible deletions and source URL changes revise the owner.
 
 ## 20. Publication
 
@@ -706,6 +709,8 @@ mirror_id
 revision
 published_revision
 destination_post_id
+destination_created_at
+legacy_protection_cutoff
 destination_pinned
 republish_owner_id
 republish_node_name
@@ -747,6 +752,13 @@ successful worker records only its captured target revision; the newer revision 
 `destination_pinned` is the last pin state delivered to the destination. It is nullable until the first successful
 creation and is cleared when the destination post or republished stories are deleted.
 
+`destination_created_at` is the creation time reported by Moera for the posting or the first discovered feed stories
+of a republish. Edits and retries preserve it. Removing the posting or completing story cleanup clears it for the next
+creation. V015 records its migration time in `legacy_protection_cutoff` for existing postings, stories, and outstanding
+republish requests. Already delivered postings and republished stories receive immediate protection across all feeds.
+If the importer discovers the first story later, a Moera creation time at or before the migration cutoff also grants
+immediate protection.
+
 `republish_node_name` and `republish_post_id` identify the original Moera posting for a republish owner. Its own
 `destination_post_id` remains null. `republish_owner_id` links later publications to that owner, preserving each
 publication's immutable membership. Only the owner is scheduled for delivery. Request time and lookup URIs retain
@@ -761,12 +773,17 @@ The immutable membership relation is stored in `publication_messages`:
 publication_id
 message_id
 position
+deletion_cutoff
 ```
 
 The database enforces only direct referential integrity and ordering uniqueness. More complex domain invariants are
 enforced in Java rather than by denormalized composite foreign keys.
 
 `position` fixes message order within the publication.
+
+The `publication_message_states` view applies each member's deletion cutoff against its delivery owner's creation
+time. Composition and media selection read this same effective deletion state. A member already removed before the
+upgrade keeps its previous deletion decision.
 
 Feed story identities are stored in `publication_stories`:
 
@@ -1164,7 +1181,11 @@ Delivery flow:
 10. Delete an existing posting if all text and media content disappeared.
 11. On success, set `published_revision` to the exact target revision captured by the worker.
 
-Deleted member messages contribute no content. Skipped media is omitted.
+`moera.delivery.deletion-window` defaults to 24 hours. A Telegram deletion applies to a destination during the window
+starting at creation in Moera. At the exact deadline and afterward the destination retains that member, including its
+body, media, previews, pin and source URL. Each mirror uses its own delivery time. A zero window gives immediate
+protection. The recorded cutoff keeps the decision stable across delayed delivery, retries and configuration changes.
+Messages deleted before delivery are omitted. Skipped media is omitted.
 
 For create, the returned Moera posting ID is stored in `publications.destination_post_id`; returned feed/story
 identities are stored in `publication_stories`, and delivered pin state is stored in
@@ -1218,15 +1239,15 @@ diagnosable timeout in that narrow crash window for avoiding duplicate stories a
 
 Each known story receives the current forwarding-message URL set even while other feeds are still being discovered.
 Update previously discovered stories before another lookup, so lookup failures cannot block URL additions/removals.
-Once all story IDs are known, complete only the claimed owner revision. Later forwards update those stories; they do
-not issue another republish. Telegram
-body/media/pin edits to a republished forward require no delivery because Moera maintains the original content.
-Changes to deletion state or source URL revise the owner. Deleting one forward removes only its URL; when no URLs
-remain, persist deletion intent and delete all known owned feed stories, treating missing stories as success. Cleanup
-starts before another discovery call, so unavailable discovery cannot block deletion of known stories. Retain the
-missing feeds' discovery intent and the known IDs, continue discovery, and
-delete any newly discovered stories until all feeds are accounted for or the original deadline is reached. At timeout,
-known stories are cleaned before recording the missing-feed diagnostic.
+Once all story IDs are known, complete only the claimed owner revision. Later forwards update those stories.
+Moera maintains the original content, so Telegram body, media and pin edits to a forward require no delivery.
+The same deletion window applies to the republish owner and its linked forwards, starting when its stories appear
+in Moera. An eligible deletion or source URL change revises the owner. Deleting one forward removes its URL. When no
+URLs remain, persist deletion intent before deleting any known owned feed stories, treating missing stories as success.
+Cleanup of known stories starts before another discovery call. When the first stories appear after a deletion was
+observed, check their creation time before starting cleanup. Retain the missing feeds' discovery intent and the known
+IDs. Continue to discover and delete stories until all feeds are accounted for or the original deadline is reached.
+At timeout, clean up known stories before recording the missing-feed diagnostic.
 
 An interrupted deletion always resumes cleanup, even if a later forward adds a URL meanwhile. Once cleanup finishes,
 atomically clear story identities and request/deletion state. If live URLs remain, release the lease and schedule a
@@ -2159,7 +2180,8 @@ introducing reordering through unconstrained virtual-thread dispatch.
 
 Publication building performs no network I/O and therefore does not use leases. `PublicationBuilder.build(mirrorId)`
 runs as a short Spring transaction and locks the relevant mirror row with `FOR UPDATE SKIP LOCKED` so that only one
-builder can group messages for a mirror at a time.
+builder can group messages for a mirror at a time. It holds shared locks on the candidate messages until their
+memberships and media are committed, so a concurrent source deletion can see all affected publications.
 
 Messages are considered in `(published_at, id)` order. For adjacent messages:
 

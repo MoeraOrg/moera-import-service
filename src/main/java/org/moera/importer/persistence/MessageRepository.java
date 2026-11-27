@@ -1,5 +1,6 @@
 package org.moera.importer.persistence;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
@@ -14,6 +15,7 @@ import java.util.stream.Collectors;
 import jakarta.inject.Inject;
 
 import org.jooq.DSLContext;
+import org.moera.importer.config.DeliveryProperties;
 import org.moera.importer.model.Message;
 import org.moera.importer.persistence.jooq.tables.records.MediaRecord;
 import org.moera.importer.persistence.jooq.tables.records.MessagesRecord;
@@ -38,6 +40,12 @@ import static org.moera.importer.persistence.jooq.tables.Publications.PUBLICATIO
 public class MessageRepository {
 
     @Inject
+    private Clock clock;
+
+    @Inject
+    private DeliveryProperties deliveryProperties;
+
+    @Inject
     private DSLContext dslContext;
 
     @Inject
@@ -51,6 +59,10 @@ public class MessageRepository {
 
     @Transactional
     public IngestResult ingest(long channelId, SourceMessage message) {
+        return ingest(channelId, message, clock.instant());
+    }
+
+    private IngestResult ingest(long channelId, SourceMessage message, Instant observedAt) {
         validateLinkPreviews(message);
         lockChannel(channelId);
         MessagesRecord existing = dslContext.selectFrom(MESSAGES)
@@ -59,6 +71,13 @@ public class MessageRepository {
             .forUpdate()
             .fetchOne();
         if (existing != null) {
+            if (message.deleted()) {
+                boolean changed = !existing.getDeleted();
+                if (changed) {
+                    delete(existing.getId(), observedAt);
+                }
+                return new IngestResult(existing.getId(), existing.getRevision() + (changed ? 1 : 0), false, changed);
+            }
             List<MediaRecord> mediaRecords = findMedia(existing.getId());
             boolean messageChanged = messageStateChanged(existing, message, findSourceLinkPreviews(existing.getId()));
             boolean mediaChanged = mediaStateChanged(mediaRecords, message.media());
@@ -70,7 +89,14 @@ public class MessageRepository {
 
             int revision = existing.getRevision() + 1;
             List<Long> mediaWithChangedSourceHash = mediaWithChangedSourceHash(mediaRecords, message.media());
+            // Take delivery-row locks before modifying memberships or attachments, as in delivery completion.
+            publicationRepository.reviseForMessage(existing.getId(),
+                existing.getDeleted() || !Objects.equals(existing.getExternalSourceUri(), message.externalSourceUri()));
             updateMessage(existing.getId(), revision, message);
+            if (existing.getDeleted()) {
+                dslContext.update(PUBLICATION_MESSAGES).setNull(PUBLICATION_MESSAGES.DELETION_CUTOFF)
+                    .where(PUBLICATION_MESSAGES.MESSAGE_ID.eq(existing.getId())).execute();
+            }
             dslContext.deleteFrom(MESSAGE_LINK_PREVIEWS)
                 .where(MESSAGE_LINK_PREVIEWS.MESSAGE_ID.eq(existing.getId()))
                 .execute();
@@ -80,9 +106,6 @@ public class MessageRepository {
                 refreshMediaMetadata(mediaRecords, message.media());
             }
             insertLinkPreviews(existing.getId(), message.linkPreviews());
-            publicationRepository.reviseForMessage(existing.getId(),
-                existing.getDeleted() != message.deleted()
-                    || !Objects.equals(existing.getExternalSourceUri(), message.externalSourceUri()));
             publicationMediaRepository.synchronizeForMessage(existing.getId(), mediaWithChangedSourceHash);
             return new IngestResult(existing.getId(), revision, false, true);
         }
@@ -130,22 +153,32 @@ public class MessageRepository {
 
     @Transactional
     public boolean markDeleted(long channelId, String sourceMessageId) {
+        return markDeleted(channelId, sourceMessageId, clock.instant());
+    }
+
+    @Transactional
+    public boolean markDeleted(long channelId, String sourceMessageId, Instant observedAt) {
         lockChannel(channelId);
-        Long messageId = dslContext.update(MESSAGES)
-            .set(MESSAGES.DELETED, true)
-            .set(MESSAGES.REVISION, MESSAGES.REVISION.plus(1))
-            .set(MESSAGES.UPDATED_AT, jooqMappings.offsetDateTime(Instant.now()))
+        Long messageId = dslContext.select(MESSAGES.ID).from(MESSAGES)
             .where(MESSAGES.CHANNEL_ID.eq(channelId))
             .and(MESSAGES.SOURCE_ID.eq(sourceMessageId))
             .and(MESSAGES.DELETED.isFalse())
-            .returningResult(MESSAGES.ID)
             .fetchOne(MESSAGES.ID);
         if (messageId == null) {
             return false;
         }
-        publicationRepository.reviseForMessage(messageId);
-        publicationMediaRepository.synchronizeForMessage(messageId, List.of());
+        delete(messageId, observedAt);
         return true;
+    }
+
+    private void delete(long messageId, Instant observedAt) {
+        dslContext.update(MESSAGES)
+            .set(MESSAGES.DELETED, true)
+            .set(MESSAGES.REVISION, MESSAGES.REVISION.plus(1))
+            .set(MESSAGES.UPDATED_AT, jooqMappings.offsetDateTime(clock.instant()))
+            .where(MESSAGES.ID.eq(messageId)).execute();
+        Instant cutoff = observedAt.minus(deliveryProperties.getDeletionWindow()).truncatedTo(ChronoUnit.MICROS);
+        publicationRepository.sourceDeleted(messageId, cutoff);
     }
 
     public List<Message> findUnassignedForMirror(long mirrorId) {
@@ -159,11 +192,13 @@ public class MessageRepository {
                 .where(PUBLICATION_MESSAGES.MESSAGE_ID.eq(MESSAGES.ID))
                 .and(PUBLICATIONS.MIRROR_ID.eq(mirrorId)))
             .orderBy(MESSAGES.PUBLISHED_AT, MESSAGES.ID)
+            .forShare()
             .fetch(jooqMappings::message);
     }
 
     @Transactional
     public boolean ingestPoll(long channelId, UUID processingToken, PollResult result, Instant nextPollAt) {
+        Instant observedAt = clock.instant();
         Long lockedChannelId = dslContext.select(CHANNELS.ID)
             .from(CHANNELS)
             .where(CHANNELS.ID.eq(channelId))
@@ -175,7 +210,7 @@ public class MessageRepository {
             return false;
         }
 
-        result.messages().forEach(message -> ingest(channelId, message));
+        result.messages().forEach(message -> ingest(channelId, message, observedAt));
         if (result.metadata() != null) {
             persistMetadata(channelId, result.metadata());
         }

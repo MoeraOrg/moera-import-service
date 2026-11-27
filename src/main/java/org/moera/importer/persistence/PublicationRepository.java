@@ -13,11 +13,13 @@ import jakarta.inject.Inject;
 import org.jooq.DSLContext;
 import org.moera.importer.application.FailureSeries;
 import org.moera.importer.model.Message;
+import org.moera.importer.moera.CreatedPosting;
 import org.moera.importer.observability.ImportMetrics;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import static org.moera.importer.persistence.jooq.tables.PublicationMessages.PUBLICATION_MESSAGES;
+import static org.moera.importer.persistence.jooq.tables.PublicationMessageStates.PUBLICATION_MESSAGE_STATES;
 import static org.moera.importer.persistence.jooq.tables.PublicationMedia.PUBLICATION_MEDIA;
 import static org.moera.importer.persistence.jooq.tables.Publications.PUBLICATIONS;
 import static org.moera.importer.persistence.jooq.tables.PublicationStories.PUBLICATION_STORIES;
@@ -133,12 +135,13 @@ public class PublicationRepository {
             .fetchSingle();
 
         List<Message> messages = dslContext.select(MESSAGES.fields())
-            .from(PUBLICATION_MESSAGES)
-            .join(MESSAGES).on(MESSAGES.ID.eq(PUBLICATION_MESSAGES.MESSAGE_ID))
-            .where(PUBLICATION_MESSAGES.PUBLICATION_ID.in(dslContext.select(PUBLICATIONS.ID).from(PUBLICATIONS)
+            .select(PUBLICATION_MESSAGE_STATES.DELETED)
+            .from(PUBLICATION_MESSAGE_STATES)
+            .join(MESSAGES).on(MESSAGES.ID.eq(PUBLICATION_MESSAGE_STATES.MESSAGE_ID))
+            .where(PUBLICATION_MESSAGE_STATES.PUBLICATION_ID.in(dslContext.select(PUBLICATIONS.ID).from(PUBLICATIONS)
                 .where(PUBLICATIONS.ID.eq(publicationId)).or(PUBLICATIONS.REPUBLISH_OWNER_ID.eq(publicationId))))
-            .orderBy(PUBLICATION_MESSAGES.PUBLICATION_ID, PUBLICATION_MESSAGES.POSITION)
-            .fetch(record -> jooqMappings.message(record.into(MESSAGES)));
+            .orderBy(PUBLICATION_MESSAGE_STATES.PUBLICATION_ID, PUBLICATION_MESSAGE_STATES.POSITION)
+            .fetch(record -> jooqMappings.message(record.into(MESSAGES), record.get(PUBLICATION_MESSAGE_STATES.DELETED)));
         Map<Long, List<MessageLinkPreview>> previewsByMessage = loadPreviews(messages);
         List<PublicationContext.Member> members = messages.stream()
             .map(message -> new PublicationContext.Member(
@@ -180,14 +183,23 @@ public class PublicationRepository {
     }
 
     @Transactional
-    public boolean created(
-        long publicationId,
-        UUID token,
-        int targetRevision,
-        String postingId,
-        PublicationDestinationState destinationState
-    ) {
-        return complete(publicationId, token, targetRevision, postingId, true, destinationState);
+    public boolean created(PublicationContext sent, UUID token, CreatedPosting created, boolean pinned) {
+        long publicationId = sent.publicationId();
+        if (!complete(publicationId, token, sent.targetRevision(), created, true,
+            new PublicationDestinationState(pinned, created.storyIds()))) {
+            return false;
+        }
+        if (dslContext.fetchExists(PUBLICATION_MESSAGES, PUBLICATION_MESSAGES.PUBLICATION_ID.eq(publicationId)
+            .and(PUBLICATION_MESSAGES.DELETION_CUTOFF.isNotNull()))) {
+            // A first create can cross a source deletion. Only members present in the sent post can be retained.
+            List<Long> omitted = sent.members().stream().map(PublicationContext.Member::message)
+                .filter(Message::deleted).map(Message::id).toList();
+            dslContext.update(PUBLICATION_MESSAGES).setNull(PUBLICATION_MESSAGES.DELETION_CUTOFF)
+                .where(PUBLICATION_MESSAGES.PUBLICATION_ID.eq(publicationId))
+                .and(PUBLICATION_MESSAGES.MESSAGE_ID.in(omitted)).execute();
+            publicationMediaRepository.synchronizeForPublication(publicationId, sent.media());
+        }
+        return true;
     }
 
     @Transactional
@@ -319,6 +331,32 @@ public class PublicationRepository {
         reviseForMessage(messageId, true);
     }
 
+    @Transactional
+    public void sourceDeleted(long messageId, Instant cutoff) {
+        // Serialize this decision with delivery completion and story discovery on every affected destination.
+        var deliveries = dslContext.select(PUBLICATION_MESSAGE_STATES.DELIVERY_ID).from(PUBLICATION_MESSAGE_STATES)
+            .where(PUBLICATION_MESSAGE_STATES.MESSAGE_ID.eq(messageId));
+        dslContext.select(PUBLICATIONS.ID).from(PUBLICATIONS).where(PUBLICATIONS.ID.in(deliveries))
+            .orderBy(PUBLICATIONS.ID).forUpdate().fetch();
+        var delivery = PUBLICATIONS.as("delivery");
+        dslContext.update(PUBLICATION_MESSAGES)
+            .set(PUBLICATION_MESSAGES.DELETION_CUTOFF, jooqMappings.offsetDateTime(cutoff))
+            .from(PUBLICATIONS.join(delivery).on(delivery.ID.eq(coalesce(PUBLICATIONS.REPUBLISH_OWNER_ID,
+                PUBLICATIONS.ID))))
+            .where(PUBLICATION_MESSAGES.PUBLICATION_ID.eq(PUBLICATIONS.ID))
+            .and(PUBLICATION_MESSAGES.MESSAGE_ID.eq(messageId))
+            .and(delivery.DESTINATION_CREATED_AT.isNotNull().or(delivery.LEGACY_PROTECTION_CUTOFF.isNotNull())
+                .or(delivery.REPUBLISH_REQUESTED_AT.isNotNull())
+                .or(delivery.REPUBLISH_NODE_NAME.isNull().and(delivery.PROCESSING_TOKEN.isNotNull())))
+            .execute();
+        var affected = dslContext.selectDistinct(PUBLICATION_MESSAGE_STATES.DELIVERY_ID)
+            .from(PUBLICATION_MESSAGE_STATES)
+            .where(PUBLICATION_MESSAGE_STATES.MESSAGE_ID.eq(messageId)).and(PUBLICATION_MESSAGE_STATES.DELETED.isTrue())
+            .fetch(PUBLICATION_MESSAGE_STATES.DELIVERY_ID);
+        publicationRepublishRepository.revise(affected);
+        affected.forEach(publicationMediaRepository::synchronizeForPublication);
+    }
+
     public void reviseForMessage(long messageId, boolean republishChanged) {
         var affected = dslContext.select(coalesce(PUBLICATIONS.REPUBLISH_OWNER_ID, PUBLICATIONS.ID))
             .from(PUBLICATION_MESSAGES)
@@ -389,7 +427,7 @@ public class PublicationRepository {
         long publicationId,
         UUID token,
         int targetRevision,
-        String destinationPostId,
+        CreatedPosting created,
         boolean replaceDestinationPostId,
         PublicationDestinationState destinationState
     ) {
@@ -410,8 +448,11 @@ public class PublicationRepository {
             .setNull(PUBLICATIONS.PROCESSING_UNTIL)
             .set(PUBLICATIONS.UPDATED_AT, jooqMappings.offsetDateTime(now));
         if (replaceDestinationPostId) {
-            update.set(PUBLICATIONS.DESTINATION_POST_ID, destinationPostId);
-            if (destinationPostId == null) {
+            update.set(PUBLICATIONS.DESTINATION_POST_ID, created != null ? created.postingId() : null)
+                .setNull(PUBLICATIONS.LEGACY_PROTECTION_CUTOFF)
+                .set(PUBLICATIONS.DESTINATION_CREATED_AT,
+                    created != null ? jooqMappings.offsetDateTime(created.createdAt()) : null);
+            if (created == null) {
                 update.setNull(PUBLICATIONS.REPUBLISH_REQUESTED_AT)
                     .set(PUBLICATIONS.REPUBLISH_LOOKUP_URIS, new String[0])
                     .set(PUBLICATIONS.REPUBLISH_DELETING, false);

@@ -3,8 +3,10 @@ package org.moera.importer.persistence;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import jakarta.inject.Inject;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -17,8 +19,11 @@ import org.moera.importer.source.ForwardAttribution;
 import org.moera.importer.source.SourceMedia;
 import org.moera.importer.source.SourceMessage;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.moera.importer.persistence.jooq.enums.AccessState.GRANTED;
 import static org.moera.importer.persistence.jooq.enums.SourceType.TELEGRAM;
 import static org.moera.importer.persistence.jooq.enums.SubscriptionState.ACTIVE;
@@ -32,7 +37,7 @@ import static org.moera.importer.persistence.jooq.tables.PublicationMessages.PUB
 import static org.moera.importer.persistence.jooq.tables.Publications.PUBLICATIONS;
 import static org.moera.importer.persistence.jooq.enums.PublicationMediaStatus.UPLOADED;
 
-@SpringBootTest
+@SpringBootTest(properties = "moera.delivery.deletion-window=30m")
 class MessageRepositoryTest extends PostgresIntegrationTest {
 
     @Inject
@@ -43,6 +48,12 @@ class MessageRepositoryTest extends PostgresIntegrationTest {
 
     @Inject
     private MessageRepository messageRepository;
+
+    @Inject
+    private PublicationRepository publicationRepository;
+
+    @Inject
+    private PlatformTransactionManager platformTransactionManager;
 
     @BeforeEach
     void clearDatabase() {
@@ -254,6 +265,35 @@ class MessageRepositoryTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void deletionWaitsForGroupingToCommitBeforeRemovingAttachments() throws Exception {
+        long channelId = insertChannel();
+        long mirrorId = insertMirror(channelId);
+        messageRepository.ingest(channelId, messageWithOneMedia());
+        var grouped = new CompletableFuture<Void>();
+        var commit = new CompletableFuture<Void>();
+        var transaction = new TransactionTemplate(platformTransactionManager);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var build = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                publicationRepository.create(mirrorId, messageRepository.findUnassignedForMirror(mirrorId));
+                grouped.complete(null);
+                commit.orTimeout(10, TimeUnit.SECONDS).join();
+            }));
+            try {
+                grouped.get(10, TimeUnit.SECONDS);
+                assertThatThrownBy(() -> transaction.executeWithoutResult(status -> {
+                    dslContext.execute("SET LOCAL lock_timeout = '250ms'");
+                    messageRepository.markDeleted(channelId, "message-1");
+                })).hasStackTraceContaining("lock timeout");
+            } finally {
+                commit.complete(null);
+            }
+            build.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(messageRepository.markDeleted(channelId, "message-1")).isTrue();
+        assertThat(dslContext.fetchCount(PUBLICATION_MEDIA)).isZero();
+    }
+
+    @Test
     void marksMessageDeletedOnlyOnFirstTransition() {
         long channelId = insertChannel();
         messageRepository.ingest(channelId, messageWithOneMedia());
@@ -385,6 +425,40 @@ class MessageRepositoryTest extends PostgresIntegrationTest {
         assertThat(publication.getLastError()).isNull();
         assertThat(publication.getNextAttemptAt()).isNotNull();
         assertThat(dslContext.fetchCount(PUBLICATION_MEDIA)).isZero();
+    }
+
+    @Test
+    void theSameSourceDeletionHonorsEachMirrorsCreationTimeAndPreservesProtectedContent() {
+        long channelId = insertChannel();
+        messageRepository.ingest(channelId, messageWithOneMedia());
+        long old = createPublication(channelId, "old_0", Instant.now().minusSeconds(1900));
+        long recent = createPublication(channelId, "recent_0", Instant.now().minusSeconds(1700));
+
+        var deleted = message(true, "", BodyFormat.HTML, hash(9), List.of());
+        assertThat(messageRepository.ingest(channelId, deleted).changed()).isTrue();
+        assertThat(messageRepository.ingest(channelId, deleted).changed()).isFalse();
+
+        var protectedMember = publicationRepository.loadContext(old, 0).members().getFirst().message();
+        assertThat(protectedMember.deleted()).isFalse();
+        assertThat(protectedMember.body()).isEqualTo("Hello, Moera");
+        assertThat(publicationRepository.loadContext(recent, 1).members().getFirst().message().deleted()).isTrue();
+        assertThat(dslContext.select(PUBLICATION_MEDIA.PUBLICATION_ID).from(PUBLICATION_MEDIA)
+            .fetch(PUBLICATION_MEDIA.PUBLICATION_ID)).containsExactly(old);
+        long freshMirror = insertMirror(channelId, "later_0");
+        publicationRepository.create(freshMirror, messageRepository.findUnassignedForMirror(freshMirror));
+        long undelivered = dslContext.select(PUBLICATIONS.ID).from(PUBLICATIONS)
+            .where(PUBLICATIONS.MIRROR_ID.eq(freshMirror)).fetchSingle(PUBLICATIONS.ID);
+        assertThat(publicationRepository.loadContext(undelivered, 0).members().getFirst().message().deleted()).isTrue();
+    }
+
+    private long createPublication(long channelId, String nodeName, Instant createdAt) {
+        long mirrorId = insertMirror(channelId, nodeName);
+        publicationRepository.create(mirrorId, messageRepository.findUnassignedForMirror(mirrorId));
+        return dslContext.update(PUBLICATIONS)
+            .set(PUBLICATIONS.DESTINATION_POST_ID, "post")
+            .set(PUBLICATIONS.DESTINATION_CREATED_AT, jooqMappings.offsetDateTime(createdAt))
+            .set(PUBLICATIONS.PUBLISHED_REVISION, 0).setNull(PUBLICATIONS.NEXT_ATTEMPT_AT)
+            .where(PUBLICATIONS.MIRROR_ID.eq(mirrorId)).returningResult(PUBLICATIONS.ID).fetchSingle(PUBLICATIONS.ID);
     }
 
     @Test
@@ -549,8 +623,12 @@ class MessageRepositoryTest extends PostgresIntegrationTest {
     }
 
     private long insertMirror(long channelId) {
+        return insertMirror(channelId, "node.moera.org");
+    }
+
+    private long insertMirror(long channelId, String nodeName) {
         long destinationId = dslContext.insertInto(DESTINATIONS)
-            .set(DESTINATIONS.NODE_NAME, "node.moera.org")
+            .set(DESTINATIONS.NODE_NAME, nodeName)
             .returningResult(DESTINATIONS.ID)
             .fetchSingle(DESTINATIONS.ID);
         return dslContext.insertInto(MIRRORS)

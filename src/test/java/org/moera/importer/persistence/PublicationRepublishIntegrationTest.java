@@ -3,9 +3,10 @@ package org.moera.importer.persistence;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.HashSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import jakarta.inject.Inject;
@@ -14,12 +15,15 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.moera.importer.application.PublicationProcessor;
 import org.moera.importer.application.Sha256;
 import org.moera.importer.model.BodyFormat;
 import org.moera.importer.moera.MoeraOutcomeUnknownException;
 import org.moera.importer.moera.MoeraService;
 import org.moera.importer.moera.MoeraTemporaryException;
+import org.moera.importer.moera.RepublishedStories;
 import org.moera.importer.source.ForwardAttribution;
 import org.moera.importer.source.SourceMessage;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -46,7 +50,7 @@ import static org.moera.importer.persistence.jooq.tables.Mirrors.MIRRORS;
 import static org.moera.importer.persistence.jooq.tables.Publications.PUBLICATIONS;
 import static org.moera.importer.persistence.jooq.tables.PublicationStories.PUBLICATION_STORIES;
 
-@SpringBootTest
+@SpringBootTest(properties = "moera.delivery.deletion-window=1m")
 class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
 
     private static final Instant START = Instant.parse("2026-10-01T12:00:00Z");
@@ -84,6 +88,8 @@ class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
     @BeforeEach
     void setUp() {
         now = START;
+        when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
+            .thenReturn(new RepublishedStories(Map.of(), null));
         when(clock.instant()).thenAnswer(ignored -> now);
         dslContext.truncate(CHANNELS).restartIdentity().cascade().execute();
         dslContext.truncate(DESTINATIONS).restartIdentity().cascade().execute();
@@ -104,7 +110,7 @@ class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
     @Test
     void removesOneUrlFromKnownStoriesEvenWhenAnotherFeedIsMissingAndDiscoveryFails() {
         when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
-            .thenReturn(Map.of("timeline", "story-1"));
+            .thenReturn(new RepublishedStories(Map.of("timeline", "story-1"), START));
         long owner = forward(10, 1);
         forward(11, 2);
         tick();
@@ -119,6 +125,89 @@ class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
         tick();
         assertThat(dslContext.selectFrom(PUBLICATIONS).where(PUBLICATIONS.ID.eq(owner)).fetchSingle()
             .getLastError()).contains("30 minutes");
+    }
+
+    @Test
+    void evaluatesDeletionDuringDiscoveryAgainstTheStoryCreationTime() {
+        long owner = forward(10, 1);
+        tick();
+        now = START.plusSeconds(70);
+        messageRepository.markDeleted(forwardingChannel, Long.toString(10L << 20));
+        when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
+            .thenReturn(new RepublishedStories(STORIES, START.plusSeconds(10)));
+
+        tick();
+
+        assertThat(stories(owner)).isEqualTo(STORIES);
+        assertThat(publicationRepository.claimReady(1, Duration.ofMinutes(1))).isEmpty();
+        verify(moeraService, never()).deleteStory(any(), anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 1})
+    void pendingRequestAtUpgradeProtectsOnlyStoriesAlreadyCreated(int secondsAfterUpgrade) {
+        long owner = forward(10, 1);
+        tick();
+        Instant upgrade = START.plusSeconds(10);
+        dslContext.update(PUBLICATIONS)
+            .set(PUBLICATIONS.LEGACY_PROTECTION_CUTOFF, upgrade.atOffset(ZoneOffset.UTC))
+            .where(PUBLICATIONS.ID.eq(owner)).execute();
+        when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
+            .thenReturn(new RepublishedStories(STORIES, upgrade.plusSeconds(secondsAfterUpgrade)));
+        now = START.plusSeconds(15);
+        tick();
+        messageRepository.markDeleted(forwardingChannel, Long.toString(10L << 20));
+
+        if (secondsAfterUpgrade <= 0) {
+            assertThat(publicationRepository.claimReady(1, Duration.ofMinutes(1))).isEmpty();
+            assertThat(stories(owner)).isEqualTo(STORIES);
+            assertThat(publicationRepository.loadContext(owner, 0).members().getFirst().message().deleted()).isFalse();
+        } else {
+            tick();
+            assertThat(stories(owner)).isEmpty();
+        }
+    }
+
+    @Test
+    void findingAnotherFeedAfterUpgradePreservesProtectionOfAnExistingRepublish() {
+        long owner = forward(10, 1);
+        tick();
+        dslContext.insertInto(PUBLICATION_STORIES)
+            .set(PUBLICATION_STORIES.PUBLICATION_ID, owner)
+            .set(PUBLICATION_STORIES.FEED_NAME, "timeline").set(PUBLICATION_STORIES.STORY_ID, "story-1").execute();
+        dslContext.update(PUBLICATIONS)
+            .set(PUBLICATIONS.LEGACY_PROTECTION_CUTOFF, START.plusSeconds(10).atOffset(ZoneOffset.UTC))
+            .where(PUBLICATIONS.ID.eq(owner)).execute();
+        when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
+            .thenReturn(new RepublishedStories(Map.of("news", "story-2"), START.plusSeconds(12)));
+        now = START.plusSeconds(15);
+        tick();
+
+        messageRepository.markDeleted(forwardingChannel, Long.toString(10L << 20));
+
+        assertThat(publicationRepository.claimReady(1, Duration.ofMinutes(1))).isEmpty();
+        assertThat(stories(owner)).isEqualTo(STORIES);
+    }
+
+    @Test
+    void retainsExpiredForwardUrlsIncludingThoseOfLinkedPublications() {
+        found();
+        long owner = forward(10, 1);
+        tick();
+        now = START.plus(Duration.ofDays(2));
+        forward(11, 2);
+        tick();
+
+        messageRepository.markDeleted(forwardingChannel, Long.toString(11L << 20));
+        messageRepository.markDeleted(forwardingChannel, Long.toString(10L << 20));
+
+        assertThat(publicationRepository.claimReady(1, Duration.ofMinutes(1))).isEmpty();
+        forward(12, 1);
+        tick();
+        verify(moeraService).updateStorySources(any(), eq("story-1"),
+            eq(List.of(FIRST_URI, SECOND_URI, "https://t.me/forwarding/12")));
+        assertThat(stories(owner)).isEqualTo(STORIES);
+        verify(moeraService, never()).deleteStory(any(), anyString());
     }
 
     @Test
@@ -221,7 +310,7 @@ class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
         assertThat(deleted).containsExactlyInAnyOrder("story-1", "story-2");
         assertThat(stories(owner)).isEmpty();
         when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
-            .thenReturn(Map.of("timeline", "new-story-1", "news", "new-story-2"));
+            .thenReturn(new RepublishedStories(Map.of("timeline", "new-story-1", "news", "new-story-2"), now));
         tick();
         verify(moeraService, times(2)).republish(any(), anyString(), anyString(), anyList());
         verify(moeraService).updateStorySources(any(), eq("new-story-1"), eq(List.of(SECOND_URI)));
@@ -231,7 +320,7 @@ class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
     @Test
     void deletesDiscoveredStoriesWhileWaitingForMissingFeedsAndRetainsTimeoutDiagnostic() {
         when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
-            .thenReturn(Map.of("timeline", "story-1"));
+            .thenReturn(new RepublishedStories(Map.of("timeline", "story-1"), START));
         long owner = forward(10, 1);
         tick();
         messageRepository.markDeleted(forwardingChannel, Long.toString(10L << 20));
@@ -252,7 +341,7 @@ class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
     @Test
     void cleanupFailuresHonorDiscoveryDeadlineThenUseBackoff() {
         when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
-            .thenReturn(Map.of("timeline", "story-1"));
+            .thenReturn(new RepublishedStories(Map.of("timeline", "story-1"), START));
         long owner = forward(10, 1);
         tick();
         messageRepository.markDeleted(forwardingChannel, Long.toString(10L << 20));
@@ -275,7 +364,7 @@ class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
     @Test
     void discoveryFailureDoesNotPreventDeletingAlreadyKnownStories() {
         when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
-            .thenReturn(Map.of("timeline", "story-1"));
+            .thenReturn(new RepublishedStories(Map.of("timeline", "story-1"), START));
         forward(10, 1);
         tick();
         messageRepository.markDeleted(forwardingChannel, Long.toString(10L << 20));
@@ -295,9 +384,10 @@ class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
         assertThat(publicationRepublishRepository.recordRequest(owner, stale, now, List.of(FIRST_URI))).isFalse();
         assertThat(publicationRepublishRepository.recordRequest(owner, claim.processingToken(), now,
             List.of(FIRST_URI))).isTrue();
-        assertThat(publicationRepublishRepository.saveStories(owner, stale, STORIES)).isFalse();
+        assertThat(publicationRepublishRepository.saveStories(owner, stale, new RepublishedStories(STORIES, START)))
+            .isFalse();
         assertThat(publicationRepublishRepository.saveStories(owner, claim.processingToken(),
-            Map.of("timeline", "story-1"))).isTrue();
+            new RepublishedStories(Map.of("timeline", "story-1"), START))).isTrue();
         assertThat(publicationRepublishRepository.awaitStories(owner, stale, now)).isFalse();
         assertThat(publicationRepublishRepository.clearRequest(owner, stale)).isFalse();
         publicationRepository.retry(owner, claim.processingToken(), claim.targetRevision(),
@@ -346,7 +436,7 @@ class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
 
     private void found() {
         when(moeraService.findRepublishedStories(any(), anyString(), anyString(), anyList(), anyList()))
-            .thenReturn(STORIES);
+            .thenReturn(new RepublishedStories(STORIES, now));
     }
 
     private void tick() {

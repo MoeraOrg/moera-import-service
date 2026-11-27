@@ -136,13 +136,7 @@ public class PublicationProcessor {
             return;
         }
         CreatedPosting created = moeraService.createPost(context.destination(), payload);
-        boolean completed = publicationRepository.created(
-            claim.publicationId(),
-            claim.processingToken(),
-            claim.targetRevision(),
-            created.postingId(),
-            createdData(created, payload.pinned())
-        );
+        boolean completed = publicationRepository.created(context, claim.processingToken(), created, payload.pinned());
         complete(claim, "created", completed);
     }
 
@@ -179,10 +173,6 @@ public class PublicationProcessor {
             }
         }
         return new PublicationDestinationState(pinned, context.destinationStoryIds());
-    }
-
-    private PublicationDestinationState createdData(CreatedPosting created, boolean pinned) {
-        return new PublicationDestinationState(pinned, created.storyIds());
     }
 
     private RetryOutcome retry(PublicationClaim claim, RuntimeException exception) {

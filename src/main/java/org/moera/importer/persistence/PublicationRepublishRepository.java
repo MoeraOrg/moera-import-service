@@ -4,7 +4,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -12,12 +11,15 @@ import jakarta.inject.Inject;
 
 import org.jooq.DSLContext;
 import org.moera.importer.model.Message;
+import org.moera.importer.moera.RepublishedStories;
 import org.moera.importer.source.telegram.TelegramMessageUrl;
 import org.moera.importer.source.telegram.TelegramForwardAttribution;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.ObjectUtils;
 
+import static org.jooq.impl.DSL.exists;
+import static org.jooq.impl.DSL.selectOne;
 import static org.jooq.impl.DSL.when;
 import static org.moera.importer.persistence.jooq.enums.SourceType.TELEGRAM;
 import static org.moera.importer.persistence.jooq.tables.Channels.CHANNELS;
@@ -169,6 +171,10 @@ public class PublicationRepublishRepository {
 
     public boolean clearRequest(long publicationId, UUID token) {
         return dslContext.update(PUBLICATIONS).setNull(PUBLICATIONS.REPUBLISH_REQUESTED_AT)
+            .set(PUBLICATIONS.LEGACY_PROTECTION_CUTOFF,
+                when(exists(selectOne().from(PUBLICATION_STORIES)
+                        .where(PUBLICATION_STORIES.PUBLICATION_ID.eq(publicationId))),
+                    PUBLICATIONS.LEGACY_PROTECTION_CUTOFF))
             .set(PUBLICATIONS.REPUBLISH_LOOKUP_URIS, new String[0])
             .where(PUBLICATIONS.ID.eq(publicationId)).and(PUBLICATIONS.PROCESSING_TOKEN.eq(token)).execute() == 1;
     }
@@ -181,6 +187,8 @@ public class PublicationRepublishRepository {
     @Transactional
     public boolean restartAfterDeletion(long publicationId, UUID token) {
         boolean accepted = dslContext.update(PUBLICATIONS).set(PUBLICATIONS.REPUBLISH_DELETING, false)
+            .setNull(PUBLICATIONS.DESTINATION_CREATED_AT)
+            .setNull(PUBLICATIONS.LEGACY_PROTECTION_CUTOFF)
             .setNull(PUBLICATIONS.REPUBLISH_REQUESTED_AT).set(PUBLICATIONS.REPUBLISH_LOOKUP_URIS, new String[0])
             .setNull(PUBLICATIONS.DESTINATION_PINNED)
             .set(PUBLICATIONS.ATTEMPTS, 0).setNull(PUBLICATIONS.LAST_ERROR)
@@ -197,13 +205,22 @@ public class PublicationRepublishRepository {
     }
 
     @Transactional
-    public boolean saveStories(long publicationId, UUID token, Map<String, String> stories) {
-        if (dslContext.select(PUBLICATIONS.ID).from(PUBLICATIONS)
-            .where(PUBLICATIONS.ID.eq(publicationId)).and(PUBLICATIONS.PROCESSING_TOKEN.eq(token))
-            .forUpdate().fetchOptional().isEmpty()) {
+    public boolean saveStories(long publicationId, UUID token, RepublishedStories found) {
+        var publication = dslContext.select(PUBLICATIONS.DESTINATION_CREATED_AT)
+            .from(PUBLICATIONS).where(PUBLICATIONS.ID.eq(publicationId)).and(PUBLICATIONS.PROCESSING_TOKEN.eq(token))
+            .forUpdate().fetchOne();
+        if (publication == null) {
             return false;
         }
-        stories.forEach((feed, story) -> dslContext.insertInto(PUBLICATION_STORIES)
+        if (found.createdAt() != null && publication.get(PUBLICATIONS.DESTINATION_CREATED_AT) == null) {
+            dslContext.update(PUBLICATIONS)
+                .set(PUBLICATIONS.DESTINATION_CREATED_AT, jooqMappings.offsetDateTime(found.createdAt()))
+                .where(PUBLICATIONS.ID.eq(publicationId))
+                .andNotExists(selectOne().from(PUBLICATION_STORIES)
+                    .where(PUBLICATION_STORIES.PUBLICATION_ID.eq(publicationId)))
+                .execute();
+        }
+        found.storyIds().forEach((feed, story) -> dslContext.insertInto(PUBLICATION_STORIES)
             .set(PUBLICATION_STORIES.PUBLICATION_ID, publicationId)
             .set(PUBLICATION_STORIES.FEED_NAME, feed).set(PUBLICATION_STORIES.STORY_ID, story)
             .onConflict(PUBLICATION_STORIES.PUBLICATION_ID, PUBLICATION_STORIES.FEED_NAME)

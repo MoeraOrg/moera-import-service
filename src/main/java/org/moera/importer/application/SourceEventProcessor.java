@@ -62,7 +62,7 @@ public class SourceEventProcessor implements SourceEventSink {
     }
 
     private void delete(long channelId, SourceEvent.MessageDeleted deleted) {
-        if (messageRepository.markDeleted(channelId, deleted.messageSourceId())) {
+        if (messageRepository.markDeleted(channelId, deleted.messageSourceId(), deleted.observedAt())) {
             importMetrics.messageRevision("deleted");
         }
     }
