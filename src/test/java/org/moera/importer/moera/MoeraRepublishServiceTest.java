@@ -16,6 +16,7 @@ import org.moera.lib.node.types.PostingRepublishAttributes;
 import org.moera.lib.node.types.RemotePostingRepublishAttributes;
 import org.moera.lib.node.types.StoryAttributes;
 import org.moera.lib.node.types.StoryInfo;
+import org.moera.lib.node.types.StoryOperations;
 import org.moera.lib.node.types.StoryType;
 import org.moera.lib.node.types.principal.Principal;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -49,18 +50,31 @@ class MoeraRepublishServiceTest {
     }
 
     @Test
-    void republishesRemoteOriginalWithForwardingUrlsOnStories() throws Exception {
-        StoryAttributes publication = publication();
+    void republishesRemoteOriginalWithPublicViewAndForwardingUrlsInEveryFeed() throws Exception {
+        StoryAttributes timeline = publication();
+        StoryAttributes news = publication();
+        news.setFeedName("news");
+        StoryOperations operations = new StoryOperations();
+        operations.setEdit(Principal.ADMIN);
+        news.setOperations(operations);
 
-        moeraService.republish(destination, "original_0", "original-post", List.of(publication));
+        moeraService.republish(destination, "original_0", "original-post", List.of(timeline, news));
 
         var attributes = ArgumentCaptor.forClass(RemotePostingRepublishAttributes.class);
         verify(moeraNode).republishRemotePosting(eq("original_0"), eq("original-post"), attributes.capture());
         assertThatCode(attributes.getValue()::validate).doesNotThrowAnyException();
         assertThat(attributes.getValue().getRemoteFeedName()).isEqualTo("timeline");
-        assertThat(attributes.getValue().getPostingView()).isEqualTo(Principal.PUBLIC);
-        assertThat(attributes.getValue().getPublications()).containsExactly(publication);
-        assertThat(attributes.getValue().getPublications().getFirst().getExternalSourceUri()).containsExactly(URI);
+        List<StoryAttributes> stories = attributes.getValue().getPublications();
+        assertThat(stories).extracting(StoryAttributes::getFeedName).containsExactly("timeline", "news");
+        assertThat(stories).allSatisfy(story -> {
+            assertThat(StoryOperations.getView(story.getOperations(), Principal.UNSET)).isEqualTo(Principal.PUBLIC);
+            assertThat(story.getExternalSourceUri()).containsExactly(URI);
+            assertThat(story.getPublishAt()).isEqualTo(NOW.getEpochSecond());
+            assertThat(story.getPinned()).isTrue();
+        });
+        assertThat(stories.getLast().getOperations().getEdit()).isEqualTo(Principal.ADMIN);
+        assertThat(timeline.getOperations()).isNull();
+        assertThat(news.getOperations().getView()).isNull();
         verify(moeraNode, never()).createPosting(any());
     }
 
@@ -70,7 +84,10 @@ class MoeraRepublishServiceTest {
 
         var attributes = ArgumentCaptor.forClass(PostingRepublishAttributes.class);
         verify(moeraNode).republishPosting(eq("local-post"), attributes.capture());
-        assertThat(attributes.getValue().getPublications().getFirst().getExternalSourceUri()).containsExactly(URI);
+        assertThat(attributes.getValue().getPostingView()).isNull();
+        StoryAttributes story = attributes.getValue().getPublications().getFirst();
+        assertThat(StoryOperations.getView(story.getOperations(), Principal.UNSET)).isEqualTo(Principal.UNSET);
+        assertThat(story.getExternalSourceUri()).containsExactly(URI);
         verify(moeraNode, never()).republishRemotePosting(any(), any(), any());
     }
 

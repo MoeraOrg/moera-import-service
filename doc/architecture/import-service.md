@@ -1221,6 +1221,8 @@ attachment with delivery snapshots. Republish identity is unique per mirror and 
 `republishRemotePosting`. Each requested feed publication carries the forwarding messages' URLs in
 `StoryAttributes.externalSourceUri`, the earliest forwarding timestamp, and initial pin state. The original posting's
 `externalSourceUri` remains the original channel's URLs. Republish does not create a new importer-owned posting ID.
+For a remote republish, each feed story sets `operations.view` to `public`. A local republish inherits the original
+posting's visibility.
 
 Before the external request, conditionally persist the request timestamp and an immutable lookup-URI snapshot under
 the current processing token. After an accepted or outcome-unknown request, discover stories through

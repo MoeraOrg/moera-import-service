@@ -48,6 +48,7 @@ import org.moera.lib.node.types.RemotePostingRepublishAttributes;
 import org.moera.lib.node.types.SettingInfo;
 import org.moera.lib.node.types.StoryAttributes;
 import org.moera.lib.node.types.StoryInfo;
+import org.moera.lib.node.types.StoryOperations;
 import org.moera.lib.node.types.StoryType;
 import org.moera.lib.node.types.principal.Principal;
 import org.springframework.stereotype.Service;
@@ -394,13 +395,21 @@ public class MoeraService {
             } else {
                 RemotePostingRepublishAttributes attributes = new RemotePostingRepublishAttributes();
                 attributes.setRemoteFeedName("timeline");
-                attributes.setPostingView(Principal.PUBLIC);
-                attributes.setPublications(publications);
+                attributes.setPublications(publications.stream().map(this::withPublicView).toList());
                 moeraNode.republishRemotePosting(nodeName, postingId, attributes);
             }
         } catch (MoeraNodeException e) {
             throw mutatingFailure("Moera republish outcome is unknown", e);
         }
+    }
+
+    private StoryAttributes withPublicView(StoryAttributes story) {
+        StoryAttributes copy = story.clone();
+        StoryOperations operations = story.getOperations() != null
+            ? story.getOperations().clone() : new StoryOperations();
+        operations.setView(Principal.PUBLIC);
+        copy.setOperations(operations);
+        return copy;
     }
 
     public RepublishedStories findRepublishedStories(
