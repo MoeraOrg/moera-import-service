@@ -2,11 +2,7 @@ package org.moera.importer.application;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -19,7 +15,6 @@ import org.jsoup.nodes.Entities;
 import org.moera.importer.model.BodyFormat;
 import org.moera.importer.model.Message;
 import org.moera.importer.moera.DestinationCapabilities;
-import org.moera.importer.persistence.MessageLinkPreview;
 import org.moera.importer.persistence.PublicationContext;
 import org.moera.importer.source.ForwardAttribution;
 import org.moera.importer.source.telegram.TelegramForwardAttribution;
@@ -27,7 +22,6 @@ import org.moera.lib.node.types.MediaToAttach;
 import org.moera.lib.node.types.SourceFormat;
 import org.moera.lib.node.types.StoryAttributes;
 import org.moera.lib.node.types.body.Body;
-import org.moera.lib.node.types.body.LinkPreview;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -46,9 +40,9 @@ public class PublicationPayloadBuilder {
         SourceFormat format = selectFormat(members, capabilities);
         Body body = new Body();
         body.setText(joinBodies(members, format));
-        PreviewSelection previewSelection = previews(members, context.media());
-        body.setLinkPreviews(previewSelection.previews());
-        List<MediaToAttach> media = attachments(context.media(), previewSelection.ignoredImageMediaIds());
+        PublicationPreviews previews = PublicationPreviews.select(members);
+        body.setLinkPreviews(previews.linkPreviews(context.media()));
+        List<MediaToAttach> media = previews.attachments(context.media(), Set.of());
         boolean pinned = members.stream().map(PublicationContext.Member::message).anyMatch(Message::pinned);
         Instant publishedAt = members.stream().map(PublicationContext.Member::message)
             .map(Message::publishedAt).min(Instant::compareTo).orElse(null);
@@ -155,57 +149,6 @@ public class PublicationPayloadBuilder {
         return body.wholeText().strip().replaceAll("\\n[ \\t]+", "\n").replaceAll("\\n{3,}", "\n\n");
     }
 
-    private PreviewSelection previews(List<PublicationContext.Member> members,
-                                      List<PublicationContext.DeliveredMedia> deliveredMedia) {
-        Map<Long, String> hashes = new HashMap<>();
-        for (PublicationContext.DeliveredMedia delivered : deliveredMedia) {
-            hashes.put(delivered.media().id(), delivered.destinationMediaHash());
-        }
-        Map<String, MessageLinkPreview> selected = new LinkedHashMap<>();
-        Set<Long> ignoredImages = new HashSet<>();
-        for (PublicationContext.Member member : members) {
-            for (MessageLinkPreview preview : member.linkPreviews()) {
-                MessageLinkPreview previous = selected.putIfAbsent(preview.url(), preview);
-                if (previous != null && preview.imageMediaId() != null) {
-                    ignoredImages.add(preview.imageMediaId());
-                }
-            }
-        }
-        Set<Long> selectedImages = new HashSet<>();
-        List<LinkPreview> previews = new ArrayList<>();
-        for (MessageLinkPreview source : selected.values()) {
-            LinkPreview preview = new LinkPreview();
-            preview.setSiteName(source.siteName());
-            preview.setUrl(source.url());
-            preview.setTitle(source.title());
-            preview.setDescription(source.description());
-            if (source.publishedAt() != null) {
-                preview.setPublishedAt(source.publishedAt().getEpochSecond());
-            }
-            if (source.imageMediaId() != null) {
-                selectedImages.add(source.imageMediaId());
-                preview.setImageHash(hashes.get(source.imageMediaId()));
-            }
-            previews.add(preview);
-        }
-        ignoredImages.removeAll(selectedImages);
-        return new PreviewSelection(List.copyOf(previews), Set.copyOf(ignoredImages));
-    }
-
-    private List<MediaToAttach> attachments(List<PublicationContext.DeliveredMedia> deliveredMedia,
-                                            Set<Long> ignoredImageMediaIds) {
-        List<MediaToAttach> attachments = new ArrayList<>();
-        for (PublicationContext.DeliveredMedia delivered : deliveredMedia) {
-            if (ignoredImageMediaIds.contains(delivered.media().id())) {
-                continue;
-            }
-            MediaToAttach attachment = new MediaToAttach();
-            attachment.setLocalMediaId(delivered.destinationMediaId());
-            attachments.add(attachment);
-        }
-        return List.copyOf(attachments);
-    }
-
     private List<StoryAttributes> publications(List<String> feeds, Instant publishedAt, boolean pinned) {
         if (publishedAt == null) {
             return List.of();
@@ -225,9 +168,6 @@ public class PublicationPayloadBuilder {
 
     private SourceFormat sourceFormat(BodyFormat bodyFormat) {
         return SourceFormat.valueOf(bodyFormat.name());
-    }
-
-    private record PreviewSelection(List<LinkPreview> previews, Set<Long> ignoredImageMediaIds) {
     }
 
 }

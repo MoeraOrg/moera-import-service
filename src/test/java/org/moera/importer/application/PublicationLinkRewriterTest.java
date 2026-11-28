@@ -8,6 +8,8 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.moera.importer.model.Destination;
+import org.moera.importer.moera.MoeraService;
+import org.moera.importer.persistence.PublicationContext;
 import org.moera.importer.persistence.PublicationLinkRepository;
 import org.moera.importer.persistence.PublicationLinkRepository.PostingTarget;
 import org.moera.importer.source.telegram.TelegramMessageUrl;
@@ -17,17 +19,23 @@ import org.moera.lib.node.types.body.LinkPreview;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 class PublicationLinkRewriterTest {
 
     private static final TelegramMessageUrl SOURCE = new TelegramMessageUrl("news", 42);
     private static final Destination DESTINATION = new Destination(7, "alice_0", Instant.EPOCH, Instant.EPOCH);
 
+    private static final PublicationContext CONTEXT = new PublicationContext(
+        1, 0, DESTINATION, List.of(), null, null, Map.of(), List.of(), List.of()
+    );
+
     private final PublicationLinkRewriter publicationLinkRewriter = new PublicationLinkRewriter();
     private final StubPublicationLinkRepository stubPublicationLinkRepository = new StubPublicationLinkRepository();
 
     @BeforeEach
     void configureRewriter() {
+        ReflectionTestUtils.setField(publicationLinkRewriter, "moeraService", mock(MoeraService.class));
         ReflectionTestUtils.setField(
             publicationLinkRewriter, "publicationLinkRepository", stubPublicationLinkRepository
         );
@@ -68,7 +76,7 @@ class PublicationLinkRewriterTest {
     }
 
     @Test
-    void rewritesPreviewUrlWithoutMutatingSourcePayloadOrLosingMetadata() {
+    void preservesSourcePreviewMetadataWhenTheLinkedPostingIsUnavailable() {
         stubPublicationLinkRepository.targets = Map.of(SOURCE, List.of(new PostingTarget(1, 7, "alice_0", "local")));
         Body sourceBody = new Body();
         sourceBody.setText("https://t.me/news/42");
@@ -83,12 +91,12 @@ class PublicationLinkRewriterTest {
         sourceBody.setLinkPreviews(List.of(preview));
         PublicationPayload source = payload(sourceBody);
 
-        PublicationPayload result = publicationLinkRewriter.rewrite(source, DESTINATION);
+        PublicationPayload result = publicationLinkRewriter.rewrite(source, CONTEXT);
 
         assertThat(result.bodySrc().getSubject()).isEqualTo("Subject https://t.me/news/42");
         assertThat(result.bodySrc().getLinkPreviews()).singleElement().satisfies(rewritten -> {
             assertThat(rewritten.getUrl()).isEqualTo("https://moera.page/@alice/~/post/local");
-            assertThat(rewritten.getSiteName()).isNull();
+            assertThat(rewritten.getSiteName()).isEqualTo("Telegram");
             assertThat(rewritten.getTitle()).isEqualTo("See https://t.me/news/43");
             assertThat(rewritten.getDescription()).isEqualTo("From https://t.me/news/42");
             assertThat(rewritten.getImageHash()).isEqualTo("image-hash");
@@ -111,7 +119,7 @@ class PublicationLinkRewriterTest {
         preview.setSiteName("Telegram");
         body.setLinkPreviews(List.of(preview));
 
-        PublicationPayload result = publicationLinkRewriter.rewrite(payload(body), DESTINATION);
+        PublicationPayload result = publicationLinkRewriter.rewrite(payload(body), CONTEXT);
 
         assertThat(result.bodySrc().getText()).isEqualTo("https://moera.page/@alice/~/post/local");
         assertThat(result.bodySrc().getLinkPreviews()).singleElement().satisfies(unchanged -> {
@@ -129,7 +137,7 @@ class PublicationLinkRewriterTest {
     private PublicationPayload rewrite() {
         Body body = new Body();
         body.setText("https://t.me/news/42");
-        return publicationLinkRewriter.rewrite(payload(body), DESTINATION);
+        return publicationLinkRewriter.rewrite(payload(body), CONTEXT);
     }
 
     private PublicationPayload payload(Body body) {

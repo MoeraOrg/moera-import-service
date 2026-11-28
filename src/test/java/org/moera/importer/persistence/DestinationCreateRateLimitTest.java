@@ -47,6 +47,7 @@ class DestinationCreateRateLimitTest extends PostgresIntegrationTest {
     @Test
     void concurrentCallsAcquireOnlyOneSlotForDestination() throws Exception {
         long destinationId = insertDestination("first-node");
+        assertThat(destinationRepository.deferredCreateUntil(destinationId)).isEmpty();
         CountDownLatch start = new CountDownLatch(1);
 
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -68,6 +69,7 @@ class DestinationCreateRateLimitTest extends PostgresIntegrationTest {
             .fetchSingle(DESTINATIONS.NEXT_CREATE_AT)).isNotNull();
         assertThat(destinationRepository.acquireCreateSlot(destinationId, Duration.ofMinutes(1)))
             .isInstanceOf(DestinationCreateSlot.Deferred.class);
+        assertThat(destinationRepository.deferredCreateUntil(destinationId)).isPresent();
     }
 
     @Test

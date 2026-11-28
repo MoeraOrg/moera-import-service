@@ -12,11 +12,18 @@ import org.moera.importer.model.Destination;
 import org.moera.importer.model.Media;
 import org.moera.importer.model.Message;
 import org.moera.importer.moera.DestinationCapabilities;
+import org.moera.importer.moera.MoeraService;
 import org.moera.importer.persistence.MessageLinkPreview;
 import org.moera.importer.persistence.PublicationContext;
+import org.moera.importer.persistence.PublicationLinkRepository;
 import org.moera.importer.source.ForwardAttribution;
+import org.moera.lib.node.types.MediaToAttach;
+import org.moera.lib.node.types.PostingInfo;
+import org.moera.lib.node.types.body.LinkPreview;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 import static org.moera.lib.node.types.SourceFormat.HTML;
 import static org.moera.lib.node.types.SourceFormat.MARKDOWN;
 import static org.moera.lib.node.types.SourceFormat.PLAIN_TEXT;
@@ -279,6 +286,50 @@ class PublicationPayloadBuilderTest {
             assertThat(preview.getImageHash()).isNull();
         });
         assertThat(payload.media()).isEmpty();
+    }
+
+    @Test
+    void removesOnlyImagesUsedExclusivelyByReplacedPostingPreviews() {
+        PublicationLinkRewriter rewriter = new PublicationLinkRewriter();
+        ReflectionTestUtils.setField(rewriter, "publicationLinkRepository", mock(PublicationLinkRepository.class));
+        ReflectionTestUtils.setField(rewriter, "moeraService", new MoeraService() {
+            @Override
+            public PostingInfo getPosting(String nodeName, String postingId) {
+                assertThat(nodeName).isEqualTo("alice_0");
+                PostingInfo posting = new PostingInfo();
+                posting.setOwnerName(nodeName);
+                posting.setHeading("Posting " + postingId);
+                return posting;
+            }
+        });
+        String postingUrl = "https://WEB.MOERA.ORG/@alice/node.example/post/123?read=42#comments";
+        String anotherUrl = "http://moera.page/@alice/~/post/456";
+        PublicationContext context = context(
+            config("timeline"),
+            List.of(member(
+                message(1, "See links", BodyFormat.HTML),
+                preview(1, 0, postingUrl, "Old title", 11L),
+                preview(1, 1, "https://example.org/article", "Article", 12L),
+                preview(1, 2, anotherUrl, "Old title", 12L)
+            )),
+            List.of(
+                delivered(media(11, 1, 0), "obsolete-image", "same-content"),
+                delivered(media(12, 1, 1), "shared-image", "shared-content"),
+                delivered(media(13, 1, 2), "ordinary-attachment", "same-content")
+            )
+        );
+
+        PublicationPayload source = publicationPayloadBuilder.build(context, capabilities(HTML));
+        PublicationPayload payload = rewriter.rewrite(source, context);
+
+        assertThat(payload.bodySrc().getLinkPreviews()).extracting(LinkPreview::getUrl)
+            .containsExactly(postingUrl, "https://example.org/article", anotherUrl);
+        assertThat(payload.bodySrc().getLinkPreviews()).extracting(LinkPreview::getDescription)
+            .containsExactly("Posting 123", "Description", "Posting 456");
+        assertThat(payload.bodySrc().getLinkPreviews()).extracting(LinkPreview::getImageHash)
+            .containsExactly(null, "shared-content", null);
+        assertThat(payload.media()).extracting(MediaToAttach::getLocalMediaId)
+            .containsExactly("shared-image", "ordinary-attachment");
     }
 
     private DestinationCapabilities capabilities(org.moera.lib.node.types.SourceFormat... formats) {

@@ -23,6 +23,7 @@ import jakarta.inject.Inject;
 import org.moera.importer.application.PublicationPayload;
 import org.moera.importer.model.Destination;
 import org.moera.importer.model.Media;
+import org.moera.lib.http.RejectedHttpTargetException;
 import org.moera.lib.node.MoeraNode;
 import org.moera.lib.node.NodeSourceUri;
 import org.moera.lib.node.exception.MoeraNodeApiException;
@@ -33,6 +34,7 @@ import org.moera.lib.node.types.Features;
 import org.moera.lib.node.types.AvatarAttributes;
 import org.moera.lib.node.types.AvatarDescription;
 import org.moera.lib.node.types.AvatarInfo;
+import org.moera.lib.node.types.AvatarImage;
 import org.moera.lib.node.types.FeedReference;
 import org.moera.lib.node.types.MediaUploadAttributes;
 import org.moera.lib.node.types.MediaUploadInfo;
@@ -50,6 +52,7 @@ import org.moera.lib.node.types.StoryAttributes;
 import org.moera.lib.node.types.StoryInfo;
 import org.moera.lib.node.types.StoryOperations;
 import org.moera.lib.node.types.StoryType;
+import org.moera.lib.node.types.body.LinkPreview;
 import org.moera.lib.node.types.principal.Principal;
 import org.springframework.stereotype.Service;
 import org.springframework.util.ObjectUtils;
@@ -234,6 +237,55 @@ public class MoeraService {
         } catch (MoeraNodeException e) {
             throw mutatingFailure("Moera posting creation outcome is unknown", e);
         }
+    }
+
+    public LinkPreview getPostingPreview(String url) {
+        return MoeraPostingUrl.parse(url)
+            .map(target -> getPosting(target.nodeName(), target.postingId()))
+            .map(posting -> postingPreview(url, posting))
+            .orElse(null);
+    }
+
+    public PostingInfo getPosting(String nodeName, String postingId) {
+        var node = moeraClientFactory.findPublicNode(nodeName);
+        if (node.isEmpty()) {
+            return null;
+        }
+        try {
+            return node.get().getPosting(postingId, false);
+        } catch (MoeraNodeApiAuthenticationException e) {
+            return null;
+        } catch (MoeraNodeApiException e) {
+            return switch (e.getStatus()) {
+                case 300, 301, 302, 303, 307, 308 -> null; // Redirect without a usable target.
+                case 401, 403, 404, 410 -> null;
+                case 408 -> throw new MoeraTemporaryException("Timed out reading linked Moera posting", e);
+                default -> throw externalFailure("Cannot read linked Moera posting", e);
+            };
+        } catch (MoeraNodeException e) {
+            if (e.getCause() instanceof RejectedHttpTargetException) {
+                return null;
+            }
+            throw externalFailure("Cannot read linked Moera posting", e);
+        }
+    }
+
+    private LinkPreview postingPreview(String url, PostingInfo posting) {
+        LinkPreview preview = new LinkPreview();
+        preview.setUrl(url);
+        preview.setOwnerName(posting.getOwnerName());
+        preview.setOwnerFullName(posting.getOwnerFullName());
+        preview.setOwnerSourceUri(posting.getOwnerSourceUri());
+        preview.setOwnerGender(posting.getOwnerGender());
+        if (posting.getOwnerAvatar() != null) {
+            AvatarImage avatar = posting.getOwnerAvatar().clone();
+            avatar.setDirectPath(null);
+            avatar.setDirectPathExpiresAt(null);
+            preview.setOwnerAvatar(avatar);
+        }
+        preview.setDescription(posting.getHeading());
+        preview.setPublishedAt(posting.getCreatedAt());
+        return preview;
     }
 
     public MoeraProfileAvatar updateProfile(Destination destination, MoeraProfileUpdate update) {

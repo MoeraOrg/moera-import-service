@@ -72,7 +72,6 @@ public class PublicationProcessor {
             PublicationPayload payload = publicationPayloadBuilder.build(
                 context, moeraService.capabilities(context.destination())
             );
-            payload = publicationLinkRewriter.rewrite(payload, context.destination());
             if (context.destinationPostId() == null) {
                 createOrCompleteEmpty(claim, context, payload);
             } else {
@@ -122,22 +121,34 @@ public class PublicationProcessor {
             complete(claim, "deleted", completed);
             return;
         }
+        if (!payload.bodySrc().getLinkPreviews().isEmpty()) {
+            var deferred = destinationRepository.deferredCreateUntil(context.destination().id());
+            if (deferred.isPresent()) {
+                deferCreate(claim, deferred.get());
+                return;
+            }
+        }
+        payload = publicationLinkRewriter.rewrite(payload, context);
         DestinationCreateSlot slot = destinationRepository.acquireCreateSlot(
             context.destination().id(), createRateProperties.interval()
         );
         if (slot instanceof DestinationCreateSlot.Deferred(Instant retryAt)) {
-            boolean accepted = publicationRepository.deferCreateRate(
-                claim.publicationId(), claim.processingToken(), retryAt
-            );
-            if (accepted) {
-                importMetrics.publicationRateLimited();
-            }
-            log(claim, accepted ? "rate_limited" : "stale_claim");
+            deferCreate(claim, retryAt);
             return;
         }
         CreatedPosting created = moeraService.createPost(context.destination(), payload);
         boolean completed = publicationRepository.created(context, claim.processingToken(), created, payload.pinned());
         complete(claim, "created", completed);
+    }
+
+    private void deferCreate(PublicationClaim claim, Instant retryAt) {
+        boolean accepted = publicationRepository.deferCreateRate(
+            claim.publicationId(), claim.processingToken(), retryAt
+        );
+        if (accepted) {
+            importMetrics.publicationRateLimited();
+        }
+        log(claim, accepted ? "rate_limited" : "stale_claim");
     }
 
     private void updateOrDelete(
@@ -156,6 +167,7 @@ public class PublicationProcessor {
             complete(claim, "deleted", completed);
             return;
         }
+        payload = publicationLinkRewriter.rewrite(payload, context);
         moeraService.updatePost(context.destination(), context.destinationPostId(), payload);
         PublicationDestinationState destinationState = synchronizePin(context, payload.pinned());
         boolean completed = publicationRepository.updated(

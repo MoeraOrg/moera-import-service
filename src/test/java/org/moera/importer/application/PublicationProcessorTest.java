@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import ch.qos.logback.classic.Logger;
@@ -29,6 +30,7 @@ import org.moera.importer.moera.MoeraPermanentException;
 import org.moera.importer.moera.MoeraService;
 import org.moera.importer.observability.ImportMetrics;
 import org.moera.importer.persistence.PublicationClaim;
+import org.moera.importer.persistence.MessageLinkPreview;
 import org.moera.importer.persistence.PublicationContext;
 import org.moera.importer.persistence.PublicationDestinationState;
 import org.moera.importer.persistence.PublicationRepository;
@@ -36,6 +38,7 @@ import org.moera.importer.persistence.PublicationSnapshotChangedException;
 import org.moera.importer.persistence.DestinationCreateSlot;
 import org.moera.importer.persistence.DestinationRepository;
 import org.moera.lib.node.types.SourceFormat;
+import org.moera.lib.node.types.PostingInfo;
 import org.slf4j.LoggerFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -69,12 +72,11 @@ class PublicationProcessorTest {
         ReflectionTestUtils.setField(
             publicationProcessor, "destinationRepository", destinationRepository
         );
-        ReflectionTestUtils.setField(
-            publicationProcessor, "publicationPayloadBuilder", new PublicationPayloadBuilder()
-        );
-        ReflectionTestUtils.setField(
-            publicationProcessor, "publicationLinkRewriter", new PublicationLinkRewriter()
-        );
+        PublicationPayloadBuilder builder = new PublicationPayloadBuilder();
+        PublicationLinkRewriter rewriter = new PublicationLinkRewriter();
+        ReflectionTestUtils.setField(rewriter, "moeraService", moeraService);
+        ReflectionTestUtils.setField(publicationProcessor, "publicationLinkRewriter", rewriter);
+        ReflectionTestUtils.setField(publicationProcessor, "publicationPayloadBuilder", builder);
         ReflectionTestUtils.setField(
             publicationProcessor, "publicationRepository", publicationRepository
         );
@@ -108,8 +110,10 @@ class PublicationProcessorTest {
 
     @Test
     void defersFirstCreateWhenDestinationSlotIsNotDue() {
-        publicationRepository.context = context(null, destinationState(null, Map.of()), "Body", false, false);
+        publicationRepository.context = context(null, destinationState(null, Map.of()), "Body", false, false,
+            new MessageLinkPreview(11, 0, null, "https://moera.page/@alice/~/post/123", null, null, null, null));
         destinationRepository.slot = new DestinationCreateSlot.Deferred(NOW.plusSeconds(6));
+        destinationRepository.deferredUntil = NOW.plusSeconds(6);
 
         publicationProcessor.process(claim());
 
@@ -118,6 +122,18 @@ class PublicationProcessorTest {
         assertThat(publicationRepository.error).isNull();
         assertThat(meterRegistry.get("publication_rate_limited_total").counter().count()).isEqualTo(1);
         assertThat(meterRegistry.find("publication_failures_total").counter()).isNull();
+    }
+
+    @Test
+    void checksSlotAgainAfterFetchingPostingPreview() {
+        publicationRepository.context = context(null, destinationState(null, Map.of()), "Body", false, false,
+            new MessageLinkPreview(11, 0, null, "https://moera.page/@alice/~/post/123", null, null, null, null));
+        destinationRepository.slot = new DestinationCreateSlot.Deferred(NOW.plusSeconds(6));
+
+        publicationProcessor.process(claim());
+
+        assertThat(moeraService.operations).containsExactly("capabilities", "getPosting");
+        assertThat(publicationRepository.deferredUntil).isEqualTo(NOW.plusSeconds(6));
     }
 
     @Test
@@ -370,7 +386,8 @@ class PublicationProcessorTest {
         PublicationDestinationState destinationState,
         String body,
         boolean pinned,
-        boolean deleted
+        boolean deleted,
+        MessageLinkPreview... previews
     ) {
         ObjectNode empty = objectNode();
         Destination destination = new Destination(7, "destination.example", NOW, NOW);
@@ -397,7 +414,7 @@ class PublicationProcessorTest {
             destinationPostId,
             destinationState.pinned(),
             destinationState.storyIds(),
-            List.of(new PublicationContext.Member(message, List.of())),
+            List.of(new PublicationContext.Member(message, List.of(previews))),
             List.of()
         );
     }
@@ -519,6 +536,12 @@ class PublicationProcessorTest {
         private int acquisitions;
         private long destinationId;
         private Duration interval;
+        private Instant deferredUntil;
+
+        @Override
+        public Optional<Instant> deferredCreateUntil(long destinationId) {
+            return Optional.ofNullable(deferredUntil);
+        }
 
         @Override
         public DestinationCreateSlot acquireCreateSlot(long destinationId, Duration interval) {
@@ -533,6 +556,7 @@ class PublicationProcessorTest {
     private static class FakeMoeraService extends MoeraService {
 
         private final List<String> operations = new ArrayList<>();
+
         private DestinationCapabilities capabilities = new DestinationCapabilities(
             1000, List.of(SourceFormat.HTML)
         );
@@ -542,6 +566,12 @@ class PublicationProcessorTest {
         private RuntimeException storyFailure;
         private String failingStoryId;
         private PublicationPayload lastPayload;
+
+        @Override
+        public PostingInfo getPosting(String nodeName, String postingId) {
+            operations.add("getPosting");
+            return new PostingInfo();
+        }
 
         @Override
         public DestinationCapabilities capabilities(Destination destination) {

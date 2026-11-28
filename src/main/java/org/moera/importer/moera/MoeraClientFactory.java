@@ -1,6 +1,7 @@
 package org.moera.importer.moera;
 
 import java.util.Locale;
+import java.util.Optional;
 import jakarta.annotation.PostConstruct;
 import jakarta.inject.Inject;
 
@@ -27,48 +28,46 @@ public class MoeraClientFactory {
     @Value("${moera.naming-server:main}")
     private String configuredNamingServer = "main";
 
-    private final OkHttpTransport okHttpTransport = new OkHttpTransport();
-    private MoeraNamingServer moeraNamingServer = MoeraNamingServer.MAIN;
+    private OkHttpTransport okHttpTransport;
     private OkHttpJsonRpcFetcher okHttpJsonRpcFetcher;
 
     @PostConstruct
     public void initialize() {
+        MoeraNamingServer namingServer;
         try {
-            moeraNamingServer = MoeraNamingServer.valueOf(configuredNamingServer.toUpperCase(Locale.ROOT));
+            namingServer = MoeraNamingServer.valueOf(configuredNamingServer.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             throw new MoeraConfigurationException("Unsupported Moera naming server", e);
         }
-        okHttpJsonRpcFetcher = new OkHttpJsonRpcFetcher(namingServerUrl());
+        okHttpTransport = new OkHttpTransport(namingServer == MoeraNamingServer.DEVELOPMENT);
+        okHttpJsonRpcFetcher = new OkHttpJsonRpcFetcher(switch (namingServer) {
+            case MAIN -> MoeraNaming.MAIN_NAMING_SERVER;
+            case DEVELOPMENT -> MoeraNaming.DEV_NAMING_SERVER;
+        });
     }
 
     public MoeraNode create(Destination destination) {
-        String nodeUrl = resolve(destination.nodeName());
-        MoeraNode moeraNode = new MoeraNode(okHttpTransport, nodeUrl);
+        MoeraNode moeraNode = findPublicNode(destination.nodeName())
+            .orElseThrow(() -> new MoeraConfigurationException("Moera node name cannot be resolved"));
         moeraNode.carteSource(moeraCarteSourceFactory.create(destination.nodeName()));
         moeraNode.auth();
-        moeraNode.userAgent(USER_AGENT_FORMAT.formatted(version));
         return moeraNode;
     }
 
-    private String resolve(String nodeName) {
+    public Optional<MoeraNode> findPublicNode(String nodeName) {
         try {
             String nodeUrl = MoeraNaming.resolve(nodeName, okHttpJsonRpcFetcher);
-            if (nodeUrl == null || nodeUrl.isBlank()) {
-                throw new MoeraConfigurationException("Moera node name cannot be resolved");
+            if (nodeUrl == null || nodeUrl.isBlank() || nodeUrl.contains("?") || nodeUrl.contains("#")) {
+                return Optional.empty();
             }
-            return nodeUrl;
+            MoeraNode moeraNode = new MoeraNode(okHttpTransport, nodeUrl);
+            moeraNode.userAgent(USER_AGENT_FORMAT.formatted(version));
+            return Optional.of(moeraNode);
         } catch (MoeraNamingConnectionException e) {
             throw new MoeraTemporaryException("Cannot connect to Moera naming service", e);
         } catch (RuntimeException e) {
             throw new MoeraConfigurationException("Cannot resolve Moera node name", e);
         }
-    }
-
-    private String namingServerUrl() {
-        return switch (moeraNamingServer) {
-            case MAIN -> MoeraNaming.MAIN_NAMING_SERVER;
-            case DEVELOPMENT -> MoeraNaming.DEV_NAMING_SERVER;
-        };
     }
 
 }

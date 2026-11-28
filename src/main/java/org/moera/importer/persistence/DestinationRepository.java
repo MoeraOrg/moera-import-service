@@ -1,6 +1,7 @@
 package org.moera.importer.persistence;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -65,6 +66,15 @@ public class DestinationRepository {
             .set(DESTINATIONS.UPDATED_AT, currentOffsetDateTime())
             .where(DESTINATIONS.ID.eq(destinationId))
             .execute() == 1;
+    }
+
+    public Optional<Instant> deferredCreateUntil(long destinationId) {
+        return dslContext.select(DESTINATIONS.NEXT_CREATE_AT)
+            .from(DESTINATIONS)
+            .where(DESTINATIONS.ID.eq(destinationId))
+            .and(DESTINATIONS.NEXT_CREATE_AT.gt(currentOffsetDateTime()))
+            .fetchOptional(DESTINATIONS.NEXT_CREATE_AT)
+            .map(OffsetDateTime::toInstant);
     }
 
     @Transactional

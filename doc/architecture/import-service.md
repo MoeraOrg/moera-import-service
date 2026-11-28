@@ -483,9 +483,8 @@ media properties itself.
 
 `position` preserves source attachment order within the message.
 
-A media item referenced as a link-preview image still participates in ordinary publication-media upload and attachment.
-The link-preview relation determines whether it is also referenced from `Body.linkPreviews` and whether a duplicate
-preview makes it ineffective for a particular publication.
+A selected link-preview image participates in ordinary publication-media upload. The outgoing posting attaches
+the image when a selected preview still references it after Moera posting preview replacement (section 24.2).
 
 `source_hash` is a non-null SHA-256 fingerprint of the canonical source media representation. If `(source_id,
 source_hash)` is unchanged, the media is unchanged. A changed hash, addition, or removal of media increments the owning
@@ -1063,6 +1062,10 @@ The importer name, every destination name, and their signing keys must be regist
 All destinations handled by one service instance use the same naming server. Node URL resolution must not be treated
 as permanently stable.
 
+All node API calls share the standard JVM library's `OkHttpTransport`. With the main naming server it connects
+directly to public addresses only. Selecting the development naming server enables the transport's debug mode so
+test nodes can use local addresses. Both modes check redirect targets and follow at most ten redirects per request.
+
 Authentication, Moera IDs, `downsize=true`, API flags, and future idempotency behavior remain inside `MoeraService`.
 Durable universal state is represented by explicit columns and relations.
 
@@ -1120,9 +1123,22 @@ deduplicated by URL; the first preview and its image win. The resulting values p
 Before creating or updating a Moera posting, the delivery processor replaces Telegram message links in the outgoing
 body with Universal Moera URLs when a corresponding delivered publication exists in the importer database. This
 includes HTML link destinations, visible URLs, Markdown links, forward attribution, and link-preview `url` fields.
-`Body.subject` and preview `title`, `description`, and `siteName` do not contain URLs and are not searched or rewritten.
-When a preview URL is replaced, its `siteName` is cleared to `null`; the remaining preview metadata is preserved.
 Stored message bodies, attribution, previews, hashes, and `PostingText.externalSourceUri` retain their source values.
+
+For each selected preview, inspect its URL after Telegram link replacement. An HTTP(S) universal posting URL on
+`moera.page` or `web.moera.org` identifies a node name and a posting ID. Resolve the name through Moera naming and
+read the linked posting with a public `getPosting` call. Both original Moera links and rewritten links use this rule.
+The outgoing preview contains its final URL, the posting's `ownerName`, `ownerFullName`, `ownerSourceUri`,
+`ownerGender`, and `ownerAvatar`, its `heading` as `description`, and its `createdAt` as `publishedAt`.
+Omit `directPath` and `directPathExpiresAt` from the avatar. Omit the old preview image from the outgoing attachments
+unless another selected preview still uses that media item. If the name is unregistered or the post is missing or
+private, keep the existing preview metadata and image at the final URL. Transient read failures use the ordinary
+publication retry policy.
+
+For a create with previews, check whether the next destination slot is in the future before fetching linked posts.
+After preparing the previews, acquire the slot atomically immediately before creation. Updates fetch their previews
+before the update call. Preview reads use anonymous access and the same transport as delivery. An unusable registered
+address keeps the source preview.
 
 Telegram message URLs are normalized locally, including HTTP/HTTPS, bare links, `telegram.me`, `telegram.dog`, username
 subdomains of `t.me`, `/s/` public links, `/c/` private links, and `tg:resolve`/`tg:privatepost` message links. Channel
@@ -1949,10 +1965,10 @@ URL, title, description, publication time, and an optional image-media reference
 flags are ignored and excluded from the hash.
 
 The preview image is the largest main photo when available, otherwise an available thumbnail or cover. Only one image
-is selected; full preview video/audio/document content is ignored. The selected image is mapped as ordinary media so it
-is attached to the posting and is also referenced through `Body.LinkPreview.imageHash`. The Moera client excludes that
-same media hash from its ordinary gallery presentation. A missing/skipped preview image does not remove the textual
-preview.
+is selected. Full preview video/audio/document content is ignored. A retained source preview references its uploaded
+image through `Body.LinkPreview.imageHash`.
+The Moera client excludes that hash from its ordinary gallery presentation. A preview can be delivered without an
+image. Moera posting previews use the linked posting's author avatar as described in section 24.2.
 
 ### 33.7 Telegram media mapping
 

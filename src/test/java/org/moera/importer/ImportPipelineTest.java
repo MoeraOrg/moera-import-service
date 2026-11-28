@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import jakarta.inject.Inject;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -648,6 +649,11 @@ class ImportPipelineTest extends PostgresIntegrationTest {
         void reset() {
             acquisitions = 0;
             interval = null;
+        }
+
+        @Override
+        public Optional<Instant> deferredCreateUntil(long destinationId) {
+            return Optional.empty();
         }
 
         @Override

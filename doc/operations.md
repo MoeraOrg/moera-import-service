@@ -164,6 +164,9 @@ The supported values are `main` and `development`. Restart the service after cha
 one naming environment are not visible in the other; make sure the importer identity and every
 `destinations.node_name` belong to the selected environment. Arbitrary private naming-server URLs are not supported.
 
+With `main`, the importer connects only to public node addresses. Selecting `development` also allows local node
+addresses for delivery and posting previews. Both modes follow up to ten HTTP redirects per request.
+
 If the node URL is known but its registered name is not, query it with
 [`moctl`](https://moera.org/administration/tools/moctl.html):
 

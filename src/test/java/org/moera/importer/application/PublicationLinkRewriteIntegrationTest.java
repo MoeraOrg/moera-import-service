@@ -19,7 +19,10 @@ import org.moera.importer.moera.MoeraService;
 import org.moera.importer.persistence.PostgresIntegrationTest;
 import org.moera.importer.persistence.PublicationClaim;
 import org.moera.importer.persistence.PublicationRepository;
+import org.moera.lib.node.types.AvatarImage;
+import org.moera.lib.node.types.PostingInfo;
 import org.moera.lib.node.types.SourceFormat;
+import org.moera.lib.node.types.body.Body;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -74,6 +77,8 @@ class PublicationLinkRewriteIntegrationTest extends PostgresIntegrationTest {
         assertRewrittenPayload();
         assertThat(dslContext.select(MESSAGES.BODY).from(MESSAGES).where(MESSAGES.ID.eq(messageId))
             .fetchSingle(MESSAGES.BODY)).contains(TELEGRAM_URL);
+        assertThat(dslContext.fetchSingle(MESSAGE_LINK_PREVIEWS, MESSAGE_LINK_PREVIEWS.MESSAGE_ID.eq(messageId))
+            .getSiteName()).isEqualTo("Telegram");
         assertThat(capturingMoeraService.payload.externalSourceUri()).containsExactly("https://t.me/news/101");
     }
 
@@ -132,8 +137,23 @@ class PublicationLinkRewriteIntegrationTest extends PostgresIntegrationTest {
         assertThat(capturingMoeraService.payload.bodySrc().getText())
             .contains("href=\"" + MOERA_URL + "\"", ">" + MOERA_URL + "</a>")
             .doesNotContain("t.me");
-        assertThat(capturingMoeraService.payload.bodySrc().getLinkPreviews()).singleElement()
-            .satisfies(preview -> assertThat(preview.getUrl()).isEqualTo(MOERA_URL));
+        Body body = new Body(capturingMoeraService.payload.bodySrc().getEncoded());
+        assertThat(body.getLinkPreviews()).singleElement().satisfies(preview -> {
+            assertThat(preview.getUrl()).isEqualTo(MOERA_URL);
+            assertThat(preview.getOwnerName()).isEqualTo("author_1");
+            assertThat(preview.getOwnerFullName()).isEqualTo("Original author");
+            assertThat(preview.getOwnerSourceUri()).isEqualTo("https://t.me/author");
+            assertThat(preview.getOwnerGender()).isEqualTo("female");
+            assertThat(preview.getDescription()).isEqualTo("Heading of the linked post");
+            assertThat(preview.getPublishedAt()).isEqualTo(123456L);
+            assertThat(preview.getSiteName()).isNull();
+            assertThat(preview.getTitle()).isNull();
+            assertThat(preview.getImageHash()).isNull();
+            assertThat(preview.getOwnerAvatar().getMediaId()).isEqualTo("avatar-id");
+            assertThat(preview.getOwnerAvatar().getPath()).isEqualTo("/avatars/author");
+            assertThat(preview.getOwnerAvatar().getDirectPath()).isNull();
+            assertThat(preview.getOwnerAvatar().getDirectPathExpiresAt()).isNull();
+        });
     }
 
     private long insertFixture(String postingId) {
@@ -168,6 +188,9 @@ class PublicationLinkRewriteIntegrationTest extends PostgresIntegrationTest {
             .set(MESSAGE_LINK_PREVIEWS.MESSAGE_ID, messageId)
             .set(MESSAGE_LINK_PREVIEWS.POSITION, 0)
             .set(MESSAGE_LINK_PREVIEWS.URL, TELEGRAM_URL)
+            .set(MESSAGE_LINK_PREVIEWS.SITE_NAME, "Telegram")
+            .set(MESSAGE_LINK_PREVIEWS.TITLE, "Old title")
+            .set(MESSAGE_LINK_PREVIEWS.DESCRIPTION, "Old description")
             .execute();
         long publicationId = insertPublication(mirrorId, postingId, postingId != null ? 0 : null);
         dslContext.update(PUBLICATIONS)
@@ -221,6 +244,26 @@ class PublicationLinkRewriteIntegrationTest extends PostgresIntegrationTest {
 
         private PublicationPayload payload;
         private String postingId;
+
+        @Override
+        public PostingInfo getPosting(String nodeName, String postingId) {
+            assertThat(nodeName).isEqualTo("alice_0");
+            assertThat(postingId).isEqualTo("target-post");
+            PostingInfo posting = new PostingInfo();
+            posting.setOwnerName("author_1");
+            posting.setOwnerFullName("Original author");
+            posting.setOwnerSourceUri("https://t.me/author");
+            posting.setOwnerGender("female");
+            posting.setHeading("Heading of the linked post");
+            posting.setCreatedAt(123456L);
+            AvatarImage avatar = new AvatarImage();
+            avatar.setMediaId("avatar-id");
+            avatar.setPath("/avatars/author");
+            avatar.setDirectPath("/temporary/avatar");
+            avatar.setDirectPathExpiresAt(456789L);
+            posting.setOwnerAvatar(avatar);
+            return posting;
+        }
 
         @Override
         public DestinationCapabilities capabilities(Destination destination) {

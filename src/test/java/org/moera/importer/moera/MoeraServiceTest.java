@@ -10,11 +10,14 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.moera.importer.application.PublicationPayload;
@@ -29,6 +32,7 @@ import org.moera.lib.node.exception.MoeraNodeApiValidationException;
 import org.moera.lib.node.exception.MoeraNodeConnectionException;
 import org.moera.lib.node.types.Features;
 import org.moera.lib.node.types.AvatarAttributes;
+import org.moera.lib.node.types.AvatarImage;
 import org.moera.lib.node.types.AvatarInfo;
 import org.moera.lib.node.types.FeedReference;
 import org.moera.lib.node.types.MediaToAttach;
@@ -603,6 +607,76 @@ class MoeraServiceTest {
         assertThatThrownBy(() -> moeraService.capabilities(destination))
             .isInstanceOf(MoeraTemporaryException.class)
             .hasCauseInstanceOf(MoeraNodeApiAuthenticationException.class);
+    }
+
+    @Test
+    void readsPreviewFromNamedNodeAndCopiesItsAvatar() throws Exception {
+        String url = "https://web.moera.org/@%D0%9B%D1%83%D0%BD%D0%B0_3/example.org/post/p%2B7/?read=2";
+        when(moeraClientFactory.findPublicNode("Луна_3")).thenReturn(Optional.of(moeraNode));
+        PostingInfo posting = new PostingInfo();
+        posting.setHeading("Linked posting");
+        AvatarImage avatar = new AvatarImage();
+        avatar.setShape("square");
+        avatar.setDirectPath("/temporary/avatar");
+        avatar.setDirectPathExpiresAt(10L);
+        posting.setOwnerAvatar(avatar);
+        when(moeraNode.getPosting("p+7", false)).thenReturn(posting);
+
+        var preview = moeraService.getPostingPreview(url);
+
+        assertThat(preview.getUrl()).isEqualTo(url);
+        assertThat(preview.getDescription()).isEqualTo("Linked posting");
+        assertThat(preview.getOwnerAvatar().getShape()).isEqualTo("square");
+        assertThat(preview.getOwnerAvatar().getDirectPath()).isNull();
+        assertThat(preview.getOwnerAvatar().getDirectPathExpiresAt()).isNull();
+        assertThat(avatar.getDirectPath()).isEqualTo("/temporary/avatar");
+        assertThat(avatar.getDirectPathExpiresAt()).isEqualTo(10L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "https://moera.page.example.org/@alice/~/post/123",
+        "https://example.org/@alice/~/post/123",
+        "ftp://moera.page/@alice/~/post/123",
+        "https://moera.page/@alice/~/timeline",
+        "https://moera.page/@/~/post/123",
+        "https://moera.page/@alice/~/post/123/more",
+        "https://moera.page/@alice/~/post/%2e%2e",
+        "https://moera.page/@alice%2F~%2Fpost%2F123",
+        "https://moera.page/@alice_1_other/~/post/123",
+        "https://moera.page/%"
+    })
+    void ignoresUrlsThatDoNotIdentifyAMoeraPosting(String url) {
+        assertThat(moeraService.getPostingPreview(url)).isNull();
+        verify(moeraClientFactory, never()).findPublicNode(anyString());
+    }
+
+    @Test
+    void keepsPreviewWhenTheLinkedNodeReturnsARedirectWithoutATarget() throws Exception {
+        when(moeraClientFactory.findPublicNode("alice_0")).thenReturn(Optional.of(moeraNode));
+        when(moeraNode.getPosting("linked", false)).thenThrow(new MoeraNodeApiException(302, "Missing target"));
+
+        assertThat(moeraService.getPostingPreview("https://moera.page/@alice/~/post/linked")).isNull();
+    }
+
+    @Test
+    void keepsPreviewWhenPostingIsMissingOrPrivateAndRetriesTransientReads() throws Exception {
+        String url = "https://moera.page/@alice/~/post/linked";
+        when(moeraClientFactory.findPublicNode("alice_0")).thenReturn(Optional.of(moeraNode));
+        when(moeraNode.getPosting("linked", false))
+            .thenThrow(new MoeraNodeApiNotFoundException("posting.not-found", "Not found"))
+            .thenThrow(new MoeraNodeApiAuthenticationException())
+            .thenThrow(new MoeraNodeApiException(401, "authentication.required", "Private"))
+            .thenThrow(new MoeraNodeApiException(410, "posting.gone", "Gone"))
+            .thenThrow(new MoeraNodeApiException(408, "timeout", "Request timed out"))
+            .thenThrow(new MoeraNodeConnectionException(new IOException("connection reset")));
+
+        assertThat(moeraService.getPostingPreview(url)).isNull();
+        assertThat(moeraService.getPostingPreview(url)).isNull();
+        assertThat(moeraService.getPostingPreview(url)).isNull();
+        assertThat(moeraService.getPostingPreview(url)).isNull();
+        assertThatThrownBy(() -> moeraService.getPostingPreview(url)).isInstanceOf(MoeraTemporaryException.class);
+        assertThatThrownBy(() -> moeraService.getPostingPreview(url)).isInstanceOf(MoeraTemporaryException.class);
     }
 
     @Test
