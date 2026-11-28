@@ -72,6 +72,44 @@ class MoeraImportAdminTest(unittest.TestCase):
             },
         )])
 
+    def test_channel_add_sends_explicit_time_grouping_option(self):
+        for option, enabled in (("--group-by-time", True), ("--no-group-by-time", False)):
+            with self.subTest(option=option):
+                arguments = MODULE.parser().parse_args(["channel", "add", "https://t.me/news", option])
+                client = RecordingClient()
+
+                with contextlib.redirect_stdout(io.StringIO()):
+                    MODULE.run(arguments, client)
+
+                self.assertEqual(client.requests, [("POST", "/api/channels", {
+                    "sourceType": "TELEGRAM",
+                    "sourceUri": "https://t.me/news",
+                    "fullHistory": False,
+                    "groupByTime": enabled,
+                })])
+
+    def test_channel_update_sets_time_grouping(self):
+        for option, enabled in (("--group-by-time", True), ("--no-group-by-time", False)):
+            with self.subTest(option=option):
+                arguments = MODULE.parser().parse_args(["channel", "update", "7", option])
+                client = RecordingClient({"id": 7, "groupByTime": enabled})
+
+                with contextlib.redirect_stdout(io.StringIO()):
+                    MODULE.run(arguments, client)
+
+                self.assertEqual(client.requests, [("PATCH", "/api/channels/7", {"groupByTime": enabled})])
+
+    def test_channel_list_shows_time_grouping(self):
+        arguments = MODULE.parser().parse_args(["channel", "list"])
+        client = RecordingClient([{"id": 7, "groupByTime": False}])
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            MODULE.run(arguments, client)
+
+        self.assertIn("GROUP BY TIME", output.getvalue())
+        self.assertIn("False", output.getvalue())
+
     @mock.patch("subprocess.run")
     def test_channel_add_sends_after_timestamp_in_request_body(self, run):
         run.return_value.stdout = "1788262200\n"

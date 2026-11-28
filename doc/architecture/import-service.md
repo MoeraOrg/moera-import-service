@@ -147,6 +147,7 @@ source_uri
 source_data JSONB
 initial_import_mode
 initial_import_after
+group_by_time
 title
 description_html
 public_username
@@ -196,6 +197,9 @@ A `(source_type, source_id)` pair is unique for non-null IDs. PostgreSQL natural
 `source_id = NULL`.
 
 A channel owns many messages and may have many mirrors.
+
+`group_by_time` controls whether publication building uses the timing fallback for this channel. Flyway migration
+`V016` adds the non-null boolean with a default of `true` for existing and new channels.
 
 The scalar metadata columns store the latest normalized channel title, safe HTML description, public identity, and
 emblem identity. `title = NULL` means metadata has not been obtained; the other metadata columns are nullable.
@@ -640,7 +644,7 @@ A `(channel_id, destination_id)` pair is unique.
 
 `feeds` is non-null and preserves request order. It contains non-empty unique Moera feed names.
 
-Grouping rules do not belong to `Mirror`; they are source semantics and belong to `SourceAdapter`.
+A channel's grouping setting applies to all its mirrors. `SourceAdapter` defines source grouping rules.
 
 ## 19. Grouping messages into publications
 
@@ -657,7 +661,7 @@ settlingDelay
 - `groupingThreshold`: maximum gap between consecutive messages that may form one publication.
 - `settlingDelay`: live quiet period after the newest message before the group is considered complete.
 
-Grouping compares consecutive source publication timestamps.
+With `group_by_time` enabled, the timing fallback compares consecutive source publication timestamps.
 
 Example with 30-second threshold:
 
@@ -671,14 +675,15 @@ Publication 1 = A + B + C
 Publication 2 = D
 ```
 
-This also handles Telegram albums and long Telegram texts split into several messages.
+The timing fallback also handles long Telegram texts split into several messages. Telegram albums have an explicit
+grouping hint.
 
 For historical/polled batches, a visible later time gap may prove that a group has ended without waiting for live
 settling delay.
 
 ### 19.1 Source-specific grouping hints
 
-Timing is the fallback. A source adapter may also provide:
+A source adapter can classify pairs of consecutive messages using the following hints.
 
 ```text
 MUST_GROUP
@@ -689,12 +694,17 @@ UNKNOWN
 For example, equal Telegram media-group IDs can yield `MUST_GROUP`. Such source metadata stays source-specific and is
 not promoted to universal database columns.
 
+The channel setting applies only to `UNKNOWN`. With time grouping disabled, `UNKNOWN` ends a group even when the
+source timestamps match. An explicit `MUST_GROUP` still joins the messages. The final group still waits for the
+adapter's settling delay so that live album members have time to arrive.
+
 ### 19.2 Immutable membership
 
 Once a `Publication` is created, its `Message` membership and order are immutable. There is no late
 regrouping/reconciliation.
 
 A late message forms part of a new publication even if hindsight suggests it could have belonged to an old one.
+Changing the channel's grouping setting applies when building new publications from unassigned messages.
 
 Edits and eligible deletions of existing members change the publication revision while preserving membership. For
 republished forwards, eligible deletions and source URL changes revise the owner.
@@ -1998,8 +2008,8 @@ different non-zero album IDs      -> MUST_SEPARATE
 otherwise                         -> UNKNOWN
 ```
 
-`UNKNOWN` falls back to the Telegram adapter's temporal `groupingThreshold`, which also supports long texts split by
-Telegram clients into several consecutive messages.
+When time grouping is enabled for the channel, `UNKNOWN` falls back to the Telegram adapter's temporal
+`groupingThreshold`, which also supports long texts split by Telegram clients into several consecutive messages.
 
 The Telegram adapter also owns Telegram-specific `settlingDelay`, polling intervals, look-behind size, and
 initial-history policy.
@@ -2091,7 +2101,7 @@ downloading the Telegram photo or calling Moera.
 5. Ingest and delivery are decoupled.
 6. Durable domain state lives in PostgreSQL; adapters do not write it directly.
 7. Polling and live events feed the same message model.
-8. Grouping is source semantics, not mirror configuration.
+8. The source adapter owns grouping hints and timing thresholds. The channel controls the use of the timing fallback.
 9. Publication membership is immutable after creation.
 10. No network call holds a database transaction open.
 11. Claim/lease operations are safe across multiple service instances through `SKIP LOCKED`, lease tokens, and
@@ -2185,12 +2195,12 @@ runs as a short Spring transaction and locks the relevant mirror row with `FOR U
 builder can group messages for a mirror at a time. It holds shared locks on the candidate messages until their
 memberships and media are committed, so a concurrent source deletion can see all affected publications.
 
-Messages are considered in `(published_at, id)` order. For adjacent messages:
+The builder reads the channel's setting once per build and considers messages in `(published_at, id)` order.
 
 - `MUST_GROUP` always joins them;
 - `MUST_SEPARATE` closes the current group;
-- `UNKNOWN` joins them when the gap between adjacent messages is no greater than the source adapter's grouping
-  threshold.
+- `UNKNOWN` joins them when time grouping is enabled and the gap between adjacent messages is no greater than the
+  source adapter's grouping threshold.
 
 A group followed by a known boundary can be created immediately. The final known group is created only after
 `settlingDelay` has elapsed since its last message. Historical groups whose messages are already older than the
@@ -2507,6 +2517,7 @@ The initial resource operations are:
 ```text
 GET    /api/channels
 POST   /api/channels
+PATCH  /api/channels/{channelId}
 DELETE /api/channels/{channelId}
 
 GET    /api/destinations
@@ -2518,14 +2529,18 @@ POST   /api/mirrors
 DELETE /api/mirrors/{channelId}/{destinationId}
 ```
 
-Channel creation accepts `sourceType`, `sourceUri`, optional `fullHistory`, and optional `initialImportAfter` in UTC
-ISO 8601 format. `fullHistory` and `initialImportAfter` are mutually exclusive. Their absence selects
-`InitialImportMode.RECENT`; `fullHistory = true` selects `FULL`; `initialImportAfter` selects `AFTER`. The service calls
-the matching `SourceAdapter.resolveChannel(...)` before opening the insertion transaction, then persists the returned
-canonical URI, identity, JSONB state, access state, subscription state, mode, and optional timestamp. No PostgreSQL
-transaction is held across Telegram or another external source call.
+Channel creation accepts `sourceType`, `sourceUri`, optional `fullHistory`, optional `initialImportAfter` in UTC
+ISO 8601 format, and optional boolean `groupByTime` (default `true`). `fullHistory` and `initialImportAfter` are
+mutually exclusive. Their absence selects `InitialImportMode.RECENT`. `fullHistory = true` selects `FULL`.
+`initialImportAfter` selects `AFTER`. The service calls the matching `SourceAdapter.resolveChannel(...)` before
+opening the insertion transaction, then persists the returned canonical URI, identity, JSONB state, access state,
+subscription state, and channel configuration. No PostgreSQL transaction is held across Telegram or another external
+source call.
 Newly created channels are scheduled immediately for every operation applicable to their resolved states. The initial
 API accepts only `TELEGRAM`, because it is the only implemented source type.
+
+Updating a channel requires the boolean `groupByTime` and returns the updated channel. Listing channels also returns
+this setting. The update changes local configuration for future publication builds and requires no source call.
 
 Destination creation accepts a registered Moera `nodeName` in short or expanded form and returns the stored expanded
 name. Destination listing also returns expanded names. Mirror listing returns mirrors ordered by ID. Mirror
@@ -2546,4 +2561,5 @@ or accept Moera authentication secrets. `destination add` accepts only the desti
 synchronization flag. `channel add` accepts mutually exclusive `--full-history` and `--after DATE/TIME` options;
 without either one, Telegram imports only the recent configured initial count. The CLI uses GNU `date --date` to parse
 the timestamp, interprets strings without an explicit zone in the CLI host's local time zone, and sends UTC ISO 8601
-to the administration API.
+to the administration API. Both `channel add` and `channel update ID` accept `--group-by-time` or
+`--no-group-by-time`. `channel update` requires one of the two flags. `channel list` shows the current setting.

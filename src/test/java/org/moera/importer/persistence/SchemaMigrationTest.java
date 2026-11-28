@@ -23,6 +23,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class SchemaMigrationTest extends PostgresIntegrationTest {
 
     @Test
+    void existingChannelsKeepTimeGroupingEnabledAfterMigration() throws SQLException {
+        String schema = "channel_grouping_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            flyway(schema, MigrationVersion.fromVersion("15")).migrate();
+            try (Connection connection = openConnection(); var statement = connection.createStatement()) {
+                statement.executeUpdate("""
+                    INSERT INTO %s.channels (source_type, source_uri, access_state, subscription_state)
+                    VALUES ('TELEGRAM', 'https://t.me/channel', 'GRANTED', 'ACTIVE')
+                    """.formatted(schema));
+            }
+
+            flyway(schema, null).migrate();
+
+            assertThat(queryStrings("SELECT to_jsonb(c)->>'group_by_time' FROM " + schema + ".channels c"))
+                .containsExactly("true");
+        } finally {
+            dropSchema(schema);
+        }
+    }
+
+    @Test
     void deletionWindowImmediatelyProtectsDeliveredLegacyPostsAndStories() throws SQLException {
         String schema = "deletion_window_" + UUID.randomUUID().toString().replace("-", "");
         try {

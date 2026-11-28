@@ -29,6 +29,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import static org.moera.importer.admin.AdministrationModels.ChannelCreate;
+import static org.moera.importer.admin.AdministrationModels.ChannelUpdate;
 import static org.moera.importer.admin.AdministrationModels.ChannelView;
 import static org.moera.importer.admin.AdministrationModels.DestinationCreate;
 import static org.moera.importer.admin.AdministrationModels.DestinationView;
@@ -96,7 +97,7 @@ public class AdministrationService {
         }
         try {
             return channelView(channelRepository.create(
-                request.sourceType(), initialImportMode, initialImportAfter, resolution
+                request.sourceType(), initialImportMode, initialImportAfter, request.groupByTime(), resolution
             ));
         } catch (RuntimeException e) {
             if (isIntegrityViolation(e)) {
@@ -104,6 +105,16 @@ public class AdministrationService {
             }
             throw e;
         }
+    }
+
+    public ChannelView updateChannel(long channelId, ChannelUpdate request) {
+        requirePositive(channelId, "Channel ID is invalid");
+        if (request == null || request.groupByTime() == null) {
+            throw badRequest("groupByTime is required");
+        }
+        return channelRepository.updateGroupByTime(channelId, request.groupByTime())
+            .map(this::channelView)
+            .orElseThrow(() -> notFound("Channel does not exist"));
     }
 
     public void deleteChannel(long channelId) {
@@ -181,7 +192,8 @@ public class AdministrationService {
             channel.sourceId(),
             channel.sourceUri().toString(),
             channel.accessState(),
-            channel.subscriptionState()
+            channel.subscriptionState(),
+            channel.groupByTime()
         );
     }
 

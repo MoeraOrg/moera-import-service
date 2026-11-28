@@ -289,6 +289,24 @@ profile-synchronized destination accepts one mirror, because that channel owns i
 `--no-profile-sync` may receive several Telegram channels through separate mirrors. The unique `(channel_id,
 destination_id)` constraint permits only one mirror for a particular pair.
 
+Time-based grouping is enabled by default. To group messages only when the source explicitly links them, such as
+photos and videos in a Telegram album, add the channel with `--no-group-by-time`.
+
+```bash
+./scripts/moera-import-admin channel add https://t.me/example_channel --no-group-by-time
+```
+
+Use `channel list` to see the channel ID and grouping setting. For an existing channel, switch the setting using its
+ID.
+
+```bash
+./scripts/moera-import-admin channel update 1 --no-group-by-time
+./scripts/moera-import-admin channel update 1 --group-by-time
+```
+
+`--group-by-time` also works with `channel add`. A change applies to unassigned messages when the builder creates new
+publications. The membership of each existing publication is fixed.
+
 For a private Telegram source, `source_uri` may be a Telegram invite link. Treat it as a secret and do not log or copy
 it into diagnostics. It will be visible in the local `channel list` output, so run the CLI only in a trusted terminal.
 
@@ -318,6 +336,7 @@ For direct integrations, the CLI wraps this JSON API:
 ```text
 GET    /api/channels
 POST   /api/channels
+PATCH  /api/channels/{channelId}
 DELETE /api/channels/{channelId}
 GET    /api/destinations
 POST   /api/destinations

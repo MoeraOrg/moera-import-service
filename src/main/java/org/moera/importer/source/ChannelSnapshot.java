@@ -17,6 +17,7 @@ public record ChannelSnapshot(
     JsonNode sourceData,
     InitialImportMode initialImportMode,
     Instant initialImportAfter,
+    boolean groupByTime,
     ChannelMetadata metadata,
     AccessState accessState,
     JsonNode accessData,
@@ -24,6 +25,25 @@ public record ChannelSnapshot(
     JsonNode subscriptionData,
     JsonNode waterline
 ) {
+
+    public ChannelSnapshot(
+        long id,
+        SourceType sourceType,
+        String sourceId,
+        URI sourceUri,
+        JsonNode sourceData,
+        InitialImportMode initialImportMode,
+        Instant initialImportAfter,
+        ChannelMetadata metadata,
+        AccessState accessState,
+        JsonNode accessData,
+        SubscriptionState subscriptionState,
+        JsonNode subscriptionData,
+        JsonNode waterline
+    ) {
+        this(id, sourceType, sourceId, sourceUri, sourceData, initialImportMode, initialImportAfter, true, metadata,
+            accessState, accessData, subscriptionState, subscriptionData, waterline);
+    }
 
     public ChannelSnapshot(
         long id,

@@ -18,7 +18,8 @@ public final class AdministrationModels {
         SourceType sourceType,
         String sourceUri,
         boolean fullHistory,
-        Instant initialImportAfter
+        Instant initialImportAfter,
+        boolean groupByTime
     ) {
 
         @JsonCreator
@@ -26,9 +27,15 @@ public final class AdministrationModels {
             @JsonProperty("sourceType") SourceType sourceType,
             @JsonProperty("sourceUri") String sourceUri,
             @JsonProperty("fullHistory") Boolean fullHistory,
-            @JsonProperty("initialImportAfter") Instant initialImportAfter
+            @JsonProperty("initialImportAfter") Instant initialImportAfter,
+            @JsonProperty("groupByTime") Boolean groupByTime
         ) {
-            this(sourceType, sourceUri, Boolean.TRUE.equals(fullHistory), initialImportAfter);
+            this(sourceType, sourceUri, Boolean.TRUE.equals(fullHistory), initialImportAfter,
+                groupByTime == null || groupByTime);
+        }
+
+        public ChannelCreate(SourceType sourceType, String sourceUri, Boolean fullHistory, Instant initialImportAfter) {
+            this(sourceType, sourceUri, fullHistory, initialImportAfter, null);
         }
 
         public ChannelCreate(SourceType sourceType, String sourceUri, boolean fullHistory) {
@@ -37,13 +44,17 @@ public final class AdministrationModels {
 
     }
 
+    public record ChannelUpdate(Boolean groupByTime) {
+    }
+
     public record ChannelView(
         long id,
         SourceType sourceType,
         String sourceId,
         String sourceUri,
         AccessState accessState,
-        SubscriptionState subscriptionState
+        SubscriptionState subscriptionState,
+        boolean groupByTime
     ) {
     }
 

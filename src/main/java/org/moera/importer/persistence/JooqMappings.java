@@ -67,6 +67,7 @@ public class JooqMappings {
             jsonNode(record.getSourceData()),
             InitialImportMode.valueOf(record.getInitialImportMode().getLiteral()),
             instant(record.getInitialImportAfter()),
+            record.getGroupByTime(),
             channelMetadata(record),
             org.moera.importer.model.AccessState.valueOf(record.getAccessState().getLiteral()),
             jsonNode(record.getAccessData()),

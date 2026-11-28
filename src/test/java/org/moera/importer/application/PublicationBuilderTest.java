@@ -146,6 +146,39 @@ class PublicationBuilderTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void disabledTimeGroupingSeparatesNeighborsAndKeepsExplicitSourceGroups() {
+        long mirrorId = insertMirror();
+        disableTimeGrouping();
+        Instant publishedAt = NOW.minusSeconds(60);
+        ingest("one", publishedAt);
+        ingest("two", publishedAt);
+        ingest("force-group-1", publishedAt, List.of(media("photo-one", 0)));
+        ingest("force-group-2", publishedAt, List.of(media("photo-two", 0)));
+        ingest("three", publishedAt);
+
+        publicationBuilder.build(mirrorId);
+
+        assertPublicationGroups(List.of(List.of("one"), List.of("two"),
+            List.of("force-group-1", "force-group-2"), List.of("three")));
+    }
+
+    @Test
+    void disabledTimeGroupingStillWaitsForTheFinalLiveGroupToSettle() {
+        long mirrorId = insertMirror();
+        disableTimeGrouping();
+        ingest("force-group-1", NOW.minusSeconds(15));
+
+        publicationBuilder.build(mirrorId);
+        assertThat(dslContext.fetchCount(PUBLICATIONS)).isZero();
+
+        ingest("force-group-2", NOW.minusSeconds(5));
+        ingest("separate", NOW.minusSeconds(1));
+        publicationBuilder.build(mirrorId);
+
+        assertPublicationGroups(List.of(List.of("force-group-1", "force-group-2")));
+    }
+
+    @Test
     void leavesFinalLiveGroupUnpublishedUntilItSettles() {
         long mirrorId = insertMirror();
         ingest("one", NOW.minusSeconds(15));
@@ -341,6 +374,10 @@ class PublicationBuilderTest extends PostgresIntegrationTest {
             .set(MIRRORS.FEEDS, new String[] { "timeline" })
             .returningResult(MIRRORS.ID)
             .fetchSingle(MIRRORS.ID);
+    }
+
+    private void disableTimeGrouping() {
+        dslContext.update(CHANNELS).set(CHANNELS.GROUP_BY_TIME, false).where(CHANNELS.ID.eq(1L)).execute();
     }
 
     private void ingest(String sourceId, Instant publishedAt) {

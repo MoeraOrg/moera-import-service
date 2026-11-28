@@ -12,6 +12,7 @@ import org.moera.importer.persistence.ChannelRepository;
 import org.moera.importer.persistence.MessageRepository;
 import org.moera.importer.persistence.MirrorRepository;
 import org.moera.importer.persistence.PublicationRepository;
+import org.moera.importer.source.ChannelSnapshot;
 import org.moera.importer.source.GroupingRelation;
 import org.moera.importer.source.SourceAdapter;
 import org.moera.importer.source.SourceAdapterRegistry;
@@ -46,9 +47,9 @@ public class PublicationBuilder {
         if (mirror == null) {
             return;
         }
-        SourceAdapter sourceAdapter = channelRepository.find(mirror.channelId())
-            .map(channel -> sourceAdapterRegistry.get(channel.sourceType()))
+        ChannelSnapshot channel = channelRepository.find(mirror.channelId())
             .orElseThrow(() -> new IllegalStateException("Mirror channel does not exist: " + mirror.channelId()));
+        SourceAdapter sourceAdapter = sourceAdapterRegistry.get(channel.sourceType());
         List<Message> messages = messageRepository.findUnassignedForMirror(mirrorId);
         if (messages.isEmpty()) {
             return;
@@ -58,7 +59,7 @@ public class PublicationBuilder {
         for (int index = 1; index < messages.size(); index++) {
             Message previous = messages.get(index - 1);
             Message next = messages.get(index);
-            if (isBoundary(sourceAdapter, previous, next)) {
+            if (isBoundary(sourceAdapter, channel.groupByTime(), previous, next)) {
                 publicationRepository.create(mirrorId, group);
                 group = new ArrayList<>();
             }
@@ -69,12 +70,12 @@ public class PublicationBuilder {
         }
     }
 
-    private boolean isBoundary(SourceAdapter sourceAdapter, Message previous, Message next) {
+    private boolean isBoundary(SourceAdapter sourceAdapter, boolean groupByTime, Message previous, Message next) {
         GroupingRelation relation = sourceAdapter.groupingRelation(sourceMessage(previous), sourceMessage(next));
         if (relation == GroupingRelation.MUST_GROUP) {
             return false;
         }
-        if (relation == GroupingRelation.MUST_SEPARATE) {
+        if (relation == GroupingRelation.MUST_SEPARATE || !groupByTime) {
             return true;
         }
         Duration gap = Duration.between(previous.publishedAt(), next.publishedAt());

@@ -92,6 +92,7 @@ public class ChannelRepository {
         SourceType sourceType,
         InitialImportMode initialImportMode,
         Instant initialImportAfter,
+        boolean groupByTime,
         ChannelResolution resolution
     ) {
         initialImportMode.validate(initialImportAfter);
@@ -111,6 +112,7 @@ public class ChannelRepository {
             .set(CHANNELS.INITIAL_IMPORT_MODE,
                 org.moera.importer.persistence.jooq.enums.InitialImportMode.valueOf(initialImportMode.name()))
             .set(CHANNELS.INITIAL_IMPORT_AFTER, jooqMappings.offsetDateTime(initialImportAfter))
+            .set(CHANNELS.GROUP_BY_TIME, groupByTime)
             .set(CHANNELS.TITLE, resolution.metadata() != null ? resolution.metadata().title() : null)
             .set(CHANNELS.DESCRIPTION_HTML,
                 resolution.metadata() != null ? resolution.metadata().descriptionHtml() : null)
@@ -132,6 +134,16 @@ public class ChannelRepository {
             .returning()
             .fetchSingle();
         return jooqMappings.channelSnapshot(record);
+    }
+
+    public Optional<ChannelSnapshot> updateGroupByTime(long id, boolean groupByTime) {
+        return dslContext.update(CHANNELS)
+            .set(CHANNELS.GROUP_BY_TIME, groupByTime)
+            .set(CHANNELS.UPDATED_AT, currentOffsetDateTime())
+            .where(CHANNELS.ID.eq(id))
+            .returning()
+            .fetchOptional()
+            .map(jooqMappings::channelSnapshot);
     }
 
     public boolean delete(long id) {

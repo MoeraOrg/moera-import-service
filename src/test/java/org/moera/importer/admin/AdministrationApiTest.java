@@ -91,6 +91,7 @@ class AdministrationApiTest extends PostgresIntegrationTest {
         assertThat(channel.path("sourceUri").asText()).isEqualTo("https://t.me/canonical");
         assertThat(channel.path("accessState").asText()).isEqualTo("GRANTED");
         assertThat(channel.path("subscriptionState").asText()).isEqualTo("INACTIVE");
+        assertThat(channel.path("groupByTime")).isEqualTo(JsonNodeFactory.instance.booleanNode(true));
         assertThat(fakeSourceAdapter.resolvedOutsideTransaction).isTrue();
         assertThat(fakeSourceAdapter.resolvedOnVirtualThread).isTrue();
         var channelData = dslContext.select(
@@ -184,6 +185,54 @@ class AdministrationApiTest extends PostgresIntegrationTest {
 
         assertThat(response.statusCode()).isEqualTo(201);
         assertThat(fakeSourceAdapter.resolvedMode).isEqualTo(InitialImportMode.RECENT);
+    }
+
+    @Test
+    void createChannelCanDisableTimeGrouping() throws Exception {
+        HttpResponse<String> response = request("POST", "/api/channels", objectNode()
+            .put("sourceType", "TELEGRAM")
+            .put("sourceUri", "https://t.me/news")
+            .put("groupByTime", false));
+
+        assertThat(response.statusCode()).isEqualTo(201);
+        assertThat(json(response).path("groupByTime")).isEqualTo(JsonNodeFactory.instance.booleanNode(false));
+        assertThat(json(request("GET", "/api/channels", null)).path(0).path("groupByTime"))
+            .isEqualTo(JsonNodeFactory.instance.booleanNode(false));
+    }
+
+    @Test
+    void updatesTimeGroupingForAnExistingChannel() throws Exception {
+        insertChannel(InitialImportMode.RECENT, null);
+
+        HttpResponse<String> disabled = request("PATCH", "/api/channels/1", objectNode().put("groupByTime", false));
+        assertThat(disabled.statusCode()).isEqualTo(200);
+        assertThat(json(disabled).path("groupByTime")).isEqualTo(JsonNodeFactory.instance.booleanNode(false));
+        assertThat(json(request("GET", "/api/channels", null)).path(0).path("groupByTime"))
+            .isEqualTo(JsonNodeFactory.instance.booleanNode(false));
+
+        HttpResponse<String> enabled = request("PATCH", "/api/channels/1", objectNode().put("groupByTime", true));
+        assertThat(enabled.statusCode()).isEqualTo(200);
+        assertThat(json(enabled).path("groupByTime")).isEqualTo(JsonNodeFactory.instance.booleanNode(true));
+        assertThat(json(request("GET", "/api/channels", null)).path(0).path("groupByTime"))
+            .isEqualTo(JsonNodeFactory.instance.booleanNode(true));
+        assertThat(fakeSourceAdapter.resolvedMode).isNull();
+    }
+
+    @Test
+    void rejectsTimeGroupingUpdateWithoutAValue() throws Exception {
+        insertChannel(InitialImportMode.RECENT, null);
+
+        assertThat(request("PATCH", "/api/channels/1", objectNode()).statusCode()).isEqualTo(400);
+        assertThat(request("PATCH", "/api/channels/1", objectNode().putNull("groupByTime")).statusCode())
+            .isEqualTo(400);
+        assertThat(json(request("GET", "/api/channels", null)).path(0).path("groupByTime"))
+            .isEqualTo(JsonNodeFactory.instance.booleanNode(true));
+    }
+
+    @Test
+    void reportsMissingChannelForTimeGroupingUpdate() throws Exception {
+        assertThat(request("PATCH", "/api/channels/1", objectNode().put("groupByTime", false)).statusCode())
+            .isEqualTo(404);
     }
 
     @Test

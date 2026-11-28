@@ -126,6 +126,7 @@ def run_channel(args, client):
             ("sourceUri", "SOURCE URI"),
             ("accessState", "ACCESS"),
             ("subscriptionState", "SUBSCRIPTION"),
+            ("groupByTime", "GROUP BY TIME"),
         ])
         return
     if args.action == "add":
@@ -136,8 +137,16 @@ def run_channel(args, client):
         }
         if args.initial_import_after is not None:
             request["initialImportAfter"] = args.initial_import_after
+        if args.group_by_time is not None:
+            request["groupByTime"] = args.group_by_time
         created = client.request("POST", "/api/channels", request)
         print_table([created], [("id", "ID"), ("sourceUri", "SOURCE URI")])
+        return
+    if args.action == "update":
+        updated = client.request("PATCH", "/api/channels/{}".format(args.channel_id), {
+            "groupByTime": args.group_by_time,
+        })
+        print_table([updated], [("id", "ID"), ("groupByTime", "GROUP BY TIME")])
         return
     confirm_delete(args, "channel {} and all importer state below it".format(args.channel_id))
     client.request("DELETE", "/api/channels/{}".format(args.channel_id))
@@ -228,6 +237,14 @@ def add_delete_confirmation(parser):
     parser.add_argument("--yes", action="store_true", help="do not prompt for destructive deletion")
 
 
+def add_time_grouping_options(parser, required=False):
+    options = parser.add_mutually_exclusive_group(required=required)
+    options.add_argument("--group-by-time", action="store_true", default=None,
+                         help="allow grouping by time")
+    options.add_argument("--no-group-by-time", dest="group_by_time", action="store_false",
+                         help="group only when the source explicitly links messages, such as in a Telegram album")
+
+
 def parser():
     root = argparse.ArgumentParser(description="Administer a local Moera Import Service instance")
     root.add_argument("--url", default=DEFAULT_URL, type=validate_url, help="local API URL (default: %(default)s)")
@@ -245,6 +262,10 @@ def parser():
                                  help="import all available source history")
     initial_history.add_argument("--after", dest="initial_import_after", type=initial_import_after,
                                  help="import source history strictly after DATE/TIME (parsed by GNU date)")
+    add_time_grouping_options(channel_add)
+    channel_update = channels.add_parser("update", help="update a channel's grouping setting")
+    channel_update.add_argument("channel_id", type=positive_id)
+    add_time_grouping_options(channel_update, required=True)
     channel_delete = channels.add_parser("delete", help="delete a channel")
     channel_delete.add_argument("channel_id", type=positive_id)
     add_delete_confirmation(channel_delete)
