@@ -96,12 +96,16 @@ final class TelegramLinkRewriter {
         return changed[0] ? document.body().html() : text;
     }
 
-    private static void transformNodes(Node parent, List<TextNode> run, UnaryOperator<String> operation,
+    private static void transformNodes(Element parent, List<TextNode> run, UnaryOperator<String> operation,
                                        UnaryOperator<String> linkOperation, boolean[] changed) {
         for (Node node : parent.childNodes()) {
             if (node instanceof TextNode textNode) {
                 run.add(textNode);
             } else if (node instanceof Element element) {
+                if (isCitationAnchor(parent, element)) {
+                    transformRun(run, operation, changed);
+                    continue;
+                }
                 boolean boundary = textBoundary(element);
                 if (boundary) {
                     transformRun(run, operation, changed);
@@ -122,6 +126,12 @@ final class TelegramLinkRewriter {
                 transformRun(run, operation, changed);
             }
         }
+    }
+
+    private static boolean isCitationAnchor(Element parent, Element element) {
+        return "blockquote".equals(parent.normalName()) && parent.hasAttr("cite")
+            && "a".equals(element.normalName()) && element.hasAttr("href")
+            && parent.firstElementChild() == element && parent.attr("cite").equals(element.attr("href"));
     }
 
     private static boolean textBoundary(Element element) {

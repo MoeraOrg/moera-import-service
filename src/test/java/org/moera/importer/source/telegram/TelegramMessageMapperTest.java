@@ -2,6 +2,7 @@ package org.moera.importer.source.telegram;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -12,6 +13,8 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.moera.importer.model.BodyFormat;
 import org.moera.importer.source.ForwardAttribution;
+import org.moera.importer.source.SourceMedia;
+import org.moera.importer.source.telegram.TelegramForwardMetadataResolver.Source;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -214,6 +217,122 @@ class TelegramMessageMapperTest {
             + "<hr><p><b>Fact check</b></p><blockquote>Verified &lt;fact&gt;</blockquote>");
         assertThat(mapped.forwardAttribution()).isEqualTo(new ForwardAttribution("Source <name>", null));
         assertThat(mapped.sourceData().has("forwardAttribution")).isFalse();
+    }
+
+    @Test
+    void prependsSelectedQuoteWithOriginalChannelLinkToVideoCaption() {
+        long originalChatId = -1_000_000_001_001L;
+        TdApi.MessageVideo video = new TdApi.MessageVideo();
+        video.video = new TdApi.Video();
+        video.video.video = file("video", "video-remote", 14);
+        video.video.mimeType = "video/mp4";
+        video.caption = text("Commentary");
+        TdApi.Message telegram = message(video);
+        telegram.chatId = -1_000_000_002_002L;
+        TdApi.FormattedText quote = new TdApi.FormattedText("Excel < 10", new TdApi.TextEntity[] {
+            new TdApi.TextEntity(0, 5, new TdApi.TextEntityTypeBold())
+        });
+        telegram.replyTo = new TdApi.MessageReplyToMessage(
+            0, 0, new TdApi.TextQuote(quote, 12, true), 0, "",
+            new TdApi.MessageOriginChannel(originalChatId, 6660L << 20, ""),
+            0, new TdApi.MessageText(text("Original content"), null, null)
+        );
+        TelegramMessageMapper mapper = mapperWithChannels(
+            Map.of(originalChatId, new Source("News & <Notes>", "news"))
+        );
+
+        var mapped = ((TelegramMappingResult.Mapped) mapper.map(telegram)).message();
+
+        assertThat(mapped.body()).isEqualTo("<blockquote cite=\"https://t.me/news/6660?single\">"
+            + "<a href=\"https://t.me/news/6660?single\">"
+            + "News &amp; &lt;Notes&gt;</a><br><b>Excel</b> &lt; 10</blockquote><p>Commentary</p>");
+        assertThat(mapped.forwardAttribution()).isNull();
+        assertThat(mapped.media()).extracting(SourceMedia::sourceId).containsExactly("video");
+    }
+
+    @Test
+    void preservesSelectedQuoteWhenTheOriginalChannelIsUnknown() {
+        String excerpt = "Excel — один из камней, на которых стоит Microsoft.";
+        TdApi.Message telegram = message(new TdApi.MessageText(text("Response"), null, null));
+        telegram.replyTo = new TdApi.MessageReplyToMessage(
+            0, 0, new TdApi.TextQuote(text(excerpt), 0, true), 0, "", null, 0, null
+        );
+
+        assertThat(mapped(telegram).body()).isEqualTo("<blockquote>" + excerpt + "</blockquote><p>Response</p>");
+    }
+
+    @Test
+    void shortensOriginalTextWhenTelegramDoesNotSupplyAQuote() {
+        TdApi.Message telegram = message(new TdApi.MessageText(text("Response"), null, null));
+        TdApi.MessageText original = new TdApi.MessageText(
+            text("Excel — один из камней, на которых стоит Microsoft."), null, null
+        );
+        telegram.replyTo = new TdApi.MessageReplyToMessage(0, 0, null, 0, "", null, 0, original);
+
+        var initial = mapped(telegram);
+
+        assertThat(initial.body())
+            .isEqualTo("<blockquote>Excel — один из камней, на которых стоит Micr…</blockquote><p>Response</p>");
+        original.text.text += " Продолжение оригинального поста.";
+        assertThat(mapped(telegram).sourceBodyHash()).containsExactly(initial.sourceBodyHash());
+    }
+
+    @Test
+    void clipsAutomaticQuoteFormattingWithoutSplittingAnEmoji() {
+        String excerpt = "Excel — один из камней, на которых стоит ABC👩‍💻";
+        String original = excerpt + " and more text";
+        TdApi.FormattedText quote = new TdApi.FormattedText(original, new TdApi.TextEntity[] {
+            new TdApi.TextEntity(0, original.length(), new TdApi.TextEntityTypeBold())
+        });
+        TdApi.Message telegram = message(new TdApi.MessageText(text("Response"), null, null));
+        telegram.replyTo = new TdApi.MessageReplyToMessage(
+            0, 0, new TdApi.TextQuote(quote, 0, false), 0, "", null, 0, null
+        );
+
+        assertThat(mapped(telegram).body())
+            .isEqualTo("<blockquote><b>" + excerpt + "</b>…</blockquote><p>Response</p>");
+    }
+
+    @Test
+    void doesNotCreateAnAnchorToACutOffUrlInAnAutomaticQuote() {
+        String original = "Excel — один из камней, на которых стоит https://t.me/news/42";
+        int urlStart = original.indexOf("https");
+        TdApi.FormattedText quote = new TdApi.FormattedText(original, new TdApi.TextEntity[] {
+            new TdApi.TextEntity(urlStart, original.length() - urlStart, new TdApi.TextEntityTypeUrl())
+        });
+        TdApi.Message telegram = message(new TdApi.MessageText(text("Response"), null, null));
+        telegram.replyTo = new TdApi.MessageReplyToMessage(
+            0, 0, new TdApi.TextQuote(quote, 0, false), 0, "", null, 0, null
+        );
+
+        assertThat(mapped(telegram).body())
+            .isEqualTo("<blockquote>Excel — один из камней, на которых стоит http…</blockquote><p>Response</p>");
+    }
+
+    @Test
+    void hashesQuoteFormattingAndTargetButIgnoresQuotePosition() {
+        long chatId = -1_000_000_001_001L;
+        TelegramMessageMapper mapper = mapperWithChannels(Map.of(chatId, new Source("News", "news")));
+        TdApi.Message telegram = message(new TdApi.MessageText(text("Response"), null, null));
+        TdApi.TextQuote quote = new TdApi.TextQuote(text("Quote"), 0, true);
+        TdApi.MessageReplyToMessage reply = new TdApi.MessageReplyToMessage(
+            chatId, 42L << 20, quote, 0, "", null, 0, null
+        );
+        telegram.replyTo = reply;
+        byte[] initial = ((TelegramMappingResult.Mapped) mapper.map(telegram)).message().sourceBodyHash();
+
+        quote.position = 15;
+        assertThat(((TelegramMappingResult.Mapped) mapper.map(telegram)).message().sourceBodyHash())
+            .containsExactly(initial);
+
+        quote.text.entities = new TdApi.TextEntity[] {new TdApi.TextEntity(0, 5, new TdApi.TextEntityTypeBold())};
+        assertThat(((TelegramMappingResult.Mapped) mapper.map(telegram)).message().sourceBodyHash())
+            .isNotEqualTo(initial);
+
+        quote.text = text("Quote");
+        reply.messageId = 43L << 20;
+        assertThat(((TelegramMappingResult.Mapped) mapper.map(telegram)).message().sourceBodyHash())
+            .isNotEqualTo(initial);
     }
 
     @Test
@@ -564,6 +683,22 @@ class TelegramMessageMapperTest {
 
     private org.moera.importer.source.SourceMessage mapped(TdApi.Message message) {
         return ((TelegramMappingResult.Mapped) telegramMessageMapper.map(message)).message();
+    }
+
+    private static TelegramMessageMapper mapperWithChannels(Map<Long, Source> channels) {
+        return new TelegramMessageMapper(new TelegramForwardMetadataResolver() {
+
+            @Override
+            public Source user(long userId) {
+                return null;
+            }
+
+            @Override
+            public Source chat(long chatId) {
+                return channels.get(chatId);
+            }
+
+        });
     }
 
     private void assertMedia(TdApi.MessageContent content, String sourceId, String mimeType, String fileName,

@@ -6,6 +6,7 @@ import java.util.concurrent.CompletableFuture;
 
 import it.tdlight.ClientFactory;
 import it.tdlight.UpdatesHandler;
+import it.tdlight.client.TelegramError;
 import it.tdlight.jni.TdApi;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -18,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -273,6 +275,60 @@ class TdLightTelegramClientTest {
     }
 
     @Test
+    void quotesOriginalCaptionAndUsesExactPrivatePostLinkWithoutSelectedText() {
+        it.tdlight.TelegramClient nativeClient = mock(it.tdlight.TelegramClient.class);
+        TdApi.Message reply = privateChannelReply(nativeClient, null);
+        TdApi.MessageReplyToMessage target = (TdApi.MessageReplyToMessage) reply.replyTo;
+        TdApi.MessagePhoto photo = new TdApi.MessagePhoto();
+        photo.caption = new TdApi.FormattedText("Photo caption", new TdApi.TextEntity[0]);
+        TdApi.Message original = new TdApi.Message();
+        original.chatId = target.chatId;
+        original.id = target.messageId;
+        original.content = photo;
+        doReturn(CompletableFuture.completedFuture(original))
+            .when(nativeClient).sendAsync(isA(TdApi.GetMessage.class));
+        doAnswer(invocation -> {
+            TdApi.GetMessageLink request = invocation.getArgument(0);
+            String url = "https://t.me/c/1001/" + (request.messageId >> 20);
+            return CompletableFuture.completedFuture(new TdApi.MessageLink(url, false));
+        }).when(nativeClient).sendAsync(isA(TdApi.GetMessageLink.class));
+        TelegramMessageMapper mapper = mapper(nativeClient);
+
+        var mapped = ((TelegramMappingResult.Mapped) mapper.map(reply)).message();
+
+        assertThat(mapped.body()).isEqualTo("<blockquote cite=\"https://t.me/c/1001/42\">"
+            + "<a href=\"https://t.me/c/1001/42\">Private channel</a><br>Photo caption</blockquote><p>Response</p>");
+        assertThat(mapped.externalSourceUri()).isEqualTo("https://t.me/c/1001/100");
+        assertThat(mapped.media()).isEmpty();
+        ArgumentCaptor<TdApi.GetMessage> request = ArgumentCaptor.forClass(TdApi.GetMessage.class);
+        verify(nativeClient).sendAsync(request.capture());
+        assertThat(request.getValue().chatId).isEqualTo(original.chatId);
+        assertThat(request.getValue().messageId).isEqualTo(original.id);
+    }
+
+    @Test
+    void retainsSelectedQuoteAfterThePrivateOriginalBecomesUnavailable() {
+        it.tdlight.TelegramClient nativeClient = mock(it.tdlight.TelegramClient.class);
+        TdApi.Message reply = privateChannelReply(nativeClient,
+            new TdApi.TextQuote(new TdApi.FormattedText("Saved excerpt", new TdApi.TextEntity[0]), 0, true));
+        doReturn(CompletableFuture.failedFuture(new TelegramError(new TdApi.Error(404, "Message not found"))))
+            .when(nativeClient).sendAsync(isA(TdApi.GetMessage.class));
+        doAnswer(invocation -> {
+            TdApi.GetMessageLink request = invocation.getArgument(0);
+            if (request.messageId == reply.id) {
+                return CompletableFuture.completedFuture(new TdApi.MessageLink("https://t.me/c/1001/100", false));
+            }
+            return CompletableFuture.failedFuture(new TelegramError(new TdApi.Error(400, "Message not found")));
+        }).when(nativeClient).sendAsync(isA(TdApi.GetMessageLink.class));
+        TelegramMessageMapper mapper = mapper(nativeClient);
+
+        var mapped = ((TelegramMappingResult.Mapped) mapper.map(reply)).message();
+
+        assertThat(mapped.body())
+            .isEqualTo("<blockquote>Private channel<br>Saved excerpt</blockquote><p>Response</p>");
+    }
+
+    @Test
     void readsCompleteChannelMetadataAndLargePhotoIdentity() {
         ClientFactory clientFactory = mock(ClientFactory.class);
         it.tdlight.TelegramClient nativeClient = mock(it.tdlight.TelegramClient.class);
@@ -324,6 +380,33 @@ class TdLightTelegramClientTest {
 
     private static TdApi.TextEntity textEntity(String text, String value, TdApi.TextEntityType type) {
         return new TdApi.TextEntity(text.indexOf(value), value.length(), type);
+    }
+
+    private static TdApi.Message privateChannelReply(it.tdlight.TelegramClient nativeClient, TdApi.TextQuote quote) {
+        TdApi.Chat chat = new TdApi.Chat();
+        chat.id = -1_000_000_001_001L;
+        chat.title = "Private channel";
+        chat.type = new TdApi.ChatTypeSupergroup(1001, true);
+        doReturn(CompletableFuture.completedFuture(chat)).when(nativeClient).sendAsync(isA(TdApi.GetChat.class));
+        doReturn(CompletableFuture.completedFuture(new TdApi.Supergroup()))
+            .when(nativeClient).sendAsync(isA(TdApi.GetSupergroup.class));
+        TdApi.Message reply = new TdApi.Message();
+        reply.chatId = chat.id;
+        reply.id = 100L << 20;
+        reply.content = new TdApi.MessageText(new TdApi.FormattedText("Response", new TdApi.TextEntity[0]), null, null);
+        reply.replyTo = new TdApi.MessageReplyToMessage(chat.id, 42L << 20, quote, 0, "", null, 0, null);
+        return reply;
+    }
+
+    private TelegramMessageMapper mapper(it.tdlight.TelegramClient nativeClient) {
+        ClientFactory clientFactory = mock(ClientFactory.class);
+        when(clientFactory.createClient()).thenReturn(nativeClient);
+        TdLightTelegramClient client = new TdLightTelegramClient(
+            properties(), false, () -> clientFactory, () -> mock(TdLightLoginPrompt.class)
+        );
+        client.start(ignored -> {
+        });
+        return new TelegramMessageMapper(client);
     }
 
     private TelegramProperties properties() {

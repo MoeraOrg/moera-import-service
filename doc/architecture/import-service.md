@@ -1123,6 +1123,8 @@ deduplicated by URL; the first preview and its image win. The resulting values p
 Before creating or updating a Moera posting, the delivery processor replaces Telegram message links in the outgoing
 body with Universal Moera URLs when a corresponding delivered publication exists in the importer database. This
 includes HTML link destinations, visible URLs, Markdown links, forward attribution, and link-preview `url` fields.
+The attribution link of a reply blockquote retains the Telegram URL recorded in the blockquote's `cite` attribute.
+It opens the exact quoted message even when the original and the reply belong to the same Moera publication.
 Stored message bodies, attribution, previews, hashes, and `PostingText.externalSourceUri` retain their source values.
 
 For each selected preview, inspect its URL after Telegram link replacement. An HTTP(S) universal posting URL on
@@ -1818,8 +1820,8 @@ in `<p>`.
 
 The `source_body_hash` is calculated from a canonical representation of every source value that affects normalized body
 or link-preview output, not from generated HTML. This includes original Telegram text, ordered formatting entities and
-their semantic data, forward attribution, supported URL buttons, fact-checks, and link-preview metadata. Explicitly
-ignored fields, including `authorSignature`, are excluded.
+their semantic data, forward attribution, rendered reply metadata, supported URL buttons, fact-checks, and link-preview
+metadata. Explicitly ignored fields, including `authorSignature`, are excluded.
 
 Formatting-only edits therefore increment `Message.revision`.
 
@@ -1950,8 +1952,19 @@ Telegram fact-check follows buttons as:
 <blockquote>formatted fact-check text</blockquote>
 ```
 
-The fact-check country code is ignored, and no block is emitted when TDLib has no text. Replies are not reproduced as
-links or quotations.
+The fact-check country code is ignored, and no block is emitted when TDLib has no text.
+
+A reply to a Telegram message starts with a `<blockquote>` containing the original channel title linked to the
+exact message and the formatted quote on a new line. Public links include `?single` to select one message within
+a media album. The adapter prefers the quote supplied by TDLib, then uses the original message's text or caption
+when available. Automatically selected excerpts keep at most 45 Unicode grapheme clusters before an ellipsis.
+Manually selected quotes retain their full text. The adapter resolves the target by chat and message ID, falling
+back to a channel origin supplied by TDLib when those IDs are missing. If Telegram cannot supply the link or text,
+the block includes the available title, link, or quote. Replies without any of those fields add no block.
+
+The displayed reply text, formatting, title, and link participate in the canonical body hash. The quote position
+is ignored. The reply block is stored in the ordinary HTML body and does not affect
+forward attribution or media attachments.
 
 Interaction/reaction/view/forward counters, unread reactions, import/via-bot metadata, message effects, sender
 boost/tag, paid-message/suggested-post data, summary language, and auto-delete/self-destruct timing are ignored.

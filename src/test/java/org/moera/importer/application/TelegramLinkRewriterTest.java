@@ -49,6 +49,20 @@ class TelegramLinkRewriterTest {
     }
 
     @Test
+    void preservesCitationAnchorWhileRewritingOtherLinksToTheSameMessage() {
+        String original = "https://t.me/news/42?single";
+        String quote = "<blockquote cite=\"" + original + "\"><a href=\"" + original + "\">News</a><br>"
+            + "Quote</blockquote>";
+        String html = quote + "<p><a href=\"https://t.me/news/42\">Read this</a></p>";
+
+        String result = TelegramLinkRewriter.rewrite(html, HTML, TARGETS);
+
+        assertThat(Jsoup.parseBodyFragment(result).select("a").eachAttr("href"))
+            .containsExactly(original, MOERA_URL);
+        assertThat(TelegramLinkRewriter.collect(quote, HTML)).isEmpty();
+    }
+
+    @Test
     void replacesWholeHtmlDestinationIncludingQueryPunctuation() {
         String result = TelegramLinkRewriter.rewrite(
             "<a href=\"https://t.me/news/42?text=hello.\">Read this</a>", HTML, TARGETS

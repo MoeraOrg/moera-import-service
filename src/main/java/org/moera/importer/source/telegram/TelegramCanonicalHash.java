@@ -24,14 +24,15 @@ public final class TelegramCanonicalHash {
     }
 
     static byte[] body(TdApi.Message message, JsonNode normalizedSourceData) {
-        return body(message, normalizedSourceData, null, null);
+        return body(message, normalizedSourceData, null, null, null);
     }
 
     static byte[] body(
         TdApi.Message message,
         JsonNode normalizedSourceData,
         String externalSourceUri,
-        ForwardAttribution forwardAttribution
+        ForwardAttribution forwardAttribution,
+        TelegramReply reply
     ) {
         return digest(output -> {
             writeString(output, contentType(message.content));
@@ -48,6 +49,11 @@ public final class TelegramCanonicalHash {
             writeString(output, externalSourceUri);
             writeString(output, forwardAttribution != null ? forwardAttribution.name() : null);
             writeString(output, forwardAttribution != null ? forwardAttribution.uri() : null);
+            if (reply != null) {
+                writeString(output, reply.name());
+                writeString(output, reply.url());
+                writeFormattedText(output, reply.text());
+            }
         });
     }
 

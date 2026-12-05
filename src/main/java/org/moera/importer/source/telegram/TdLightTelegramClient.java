@@ -170,8 +170,41 @@ public class TdLightTelegramClient implements TelegramClient, TelegramForwardMet
         if (!ObjectUtils.isEmpty(publicLink)) {
             return publicLink;
         }
+        return privateMessageLink(chatId, messageId);
+    }
+
+    @Override
+    public ReplyTarget replyTarget(long chatId, long messageId, boolean needsContent) {
+        Source source = optionalReplyLookup(() -> chat(chatId));
+        if (source == null) {
+            return null;
+        }
+        String url = TelegramForwardMetadataResolver.publicMessageLink(source, messageId, true);
+        TdApi.Message original = null;
+        if (needsContent || url == null) {
+            // GetMessageLink needs the private original to be known to TDLib.
+            original = optionalReplyLookup(() -> message(chatId, messageId));
+        }
+        if (url == null && original != null) {
+            url = optionalReplyLookup(() -> privateMessageLink(chatId, messageId));
+        }
+        return new ReplyTarget(source.name(), url, original != null ? original.content : null);
+    }
+
+    private String privateMessageLink(long chatId, long messageId) {
         TdApi.MessageLink link = send(new TdApi.GetMessageLink(chatId, messageId, 0, 0, "", false, false));
         return link == null ? null : link.link;
+    }
+
+    private <T> T optionalReplyLookup(Supplier<T> lookup) {
+        try {
+            return lookup.get();
+        } catch (SourceTemporaryException e) {
+            if (isPermanentClientError(e)) {
+                return null;
+            }
+            throw e;
+        }
     }
 
     private String primaryUsername(TdApi.Usernames usernames) {
