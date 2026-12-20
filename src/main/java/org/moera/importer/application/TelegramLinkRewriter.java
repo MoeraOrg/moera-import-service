@@ -102,21 +102,13 @@ final class TelegramLinkRewriter {
             if (node instanceof TextNode textNode) {
                 run.add(textNode);
             } else if (node instanceof Element element) {
-                if (isCitationAnchor(parent, element)) {
-                    transformRun(run, operation, changed);
-                    continue;
-                }
                 boolean boundary = textBoundary(element);
                 if (boundary) {
                     transformRun(run, operation, changed);
                 }
-                if (element.hasAttr("href")) {
-                    String original = element.attr("href");
-                    String replacement = linkOperation.apply(original);
-                    if (!original.equals(replacement)) {
-                        element.attr("href", replacement);
-                        changed[0] = true;
-                    }
+                transformLinkAttribute(element, "href", linkOperation, changed);
+                if ("blockquote".equals(element.normalName())) {
+                    transformLinkAttribute(element, "cite", linkOperation, changed);
                 }
                 transformNodes(element, run, operation, linkOperation, changed);
                 if (boundary) {
@@ -128,10 +120,17 @@ final class TelegramLinkRewriter {
         }
     }
 
-    private static boolean isCitationAnchor(Element parent, Element element) {
-        return "blockquote".equals(parent.normalName()) && parent.hasAttr("cite")
-            && "a".equals(element.normalName()) && element.hasAttr("href")
-            && parent.firstElementChild() == element && parent.attr("cite").equals(element.attr("href"));
+    private static void transformLinkAttribute(Element element, String attribute, UnaryOperator<String> linkOperation,
+                                               boolean[] changed) {
+        if (!element.hasAttr(attribute)) {
+            return;
+        }
+        String original = element.attr(attribute);
+        String replacement = linkOperation.apply(original);
+        if (!original.equals(replacement)) {
+            element.attr(attribute, replacement);
+            changed[0] = true;
+        }
     }
 
     private static boolean textBoundary(Element element) {

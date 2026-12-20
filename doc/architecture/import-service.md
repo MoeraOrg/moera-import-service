@@ -1123,8 +1123,7 @@ deduplicated by URL; the first preview and its image win. The resulting values p
 Before creating or updating a Moera posting, the delivery processor replaces Telegram message links in the outgoing
 body with Universal Moera URLs when a corresponding delivered publication exists in the importer database. This
 includes HTML link destinations, visible URLs, Markdown links, forward attribution, and link-preview `url` fields.
-The attribution link of a reply blockquote retains the Telegram URL recorded in the blockquote's `cite` attribute.
-It opens the exact quoted message even when the original and the reply belong to the same Moera publication.
+For reply quotes, the same rule applies to both the attribution link and the `cite` attribute of the `<blockquote>`.
 Stored message bodies, attribution, previews, hashes, and `PostingText.externalSourceUri` retain their source values.
 
 For each selected preview, inspect its URL after Telegram link replacement. An HTTP(S) universal posting URL on

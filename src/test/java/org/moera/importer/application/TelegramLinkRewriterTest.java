@@ -49,7 +49,7 @@ class TelegramLinkRewriterTest {
     }
 
     @Test
-    void preservesCitationAnchorWhileRewritingOtherLinksToTheSameMessage() {
+    void rewritesReplyCitationAndAttributionLikeOtherLinksToTheSameMessage() {
         String original = "https://t.me/news/42?single";
         String quote = "<blockquote cite=\"" + original + "\"><a href=\"" + original + "\">News</a><br>"
             + "Quote</blockquote>";
@@ -57,9 +57,34 @@ class TelegramLinkRewriterTest {
 
         String result = TelegramLinkRewriter.rewrite(html, HTML, TARGETS);
 
-        assertThat(Jsoup.parseBodyFragment(result).select("a").eachAttr("href"))
-            .containsExactly(original, MOERA_URL);
-        assertThat(TelegramLinkRewriter.collect(quote, HTML)).isEmpty();
+        var body = Jsoup.parseBodyFragment(result).body();
+        assertThat(body.select("a").eachAttr("href")).containsExactly(MOERA_URL, MOERA_URL);
+        assertThat(body.selectFirst("blockquote").attr("cite")).isEqualTo(MOERA_URL);
+        assertThat(body.selectFirst("blockquote a").text()).isEqualTo("News");
+        assertThat(TelegramLinkRewriter.collect(quote, HTML)).containsExactly(new TelegramMessageUrl("news", 42));
+    }
+
+    @Test
+    void rewritesVisibleReplyUrlWhenTheChannelTitleIsMissing() {
+        String url = "https://t.me/news/42?single";
+        String quote = "<blockquote cite=\"" + url + "\"><a href=\"" + url + "\">" + url + "</a></blockquote>";
+
+        String result = TelegramLinkRewriter.rewrite(quote, HTML, TARGETS);
+
+        assertThat(Jsoup.parseBodyFragment(result).selectFirst("blockquote a").text()).isEqualTo(MOERA_URL);
+    }
+
+    @Test
+    void preservesUnknownReplyLinkWhileRewritingLinksInTheQuote() {
+        String url = "https://t.me/news/43?single";
+        String quote = "<blockquote cite=\"" + url + "\"><a href=\"" + url + "\">News</a><br>"
+            + "<a href=\"https://t.me/news/42\">Read this</a></blockquote>";
+
+        String result = TelegramLinkRewriter.rewrite(quote, HTML, TARGETS);
+
+        var body = Jsoup.parseBodyFragment(result).body();
+        assertThat(body.selectFirst("blockquote").attr("cite")).isEqualTo(url);
+        assertThat(body.select("a").eachAttr("href")).containsExactly(url, MOERA_URL);
     }
 
     @Test
