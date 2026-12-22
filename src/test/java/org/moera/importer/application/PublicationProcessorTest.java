@@ -464,6 +464,11 @@ class PublicationProcessorTest {
         }
 
         @Override
+        public Optional<UUID> prepareCreate(PublicationClaim claim) {
+            return Optional.of(UUID.randomUUID());
+        }
+
+        @Override
         public boolean created(PublicationContext sent, UUID token, CreatedPosting created, boolean pinned) {
             completion = "created";
             postingId = created.postingId();
@@ -580,7 +585,7 @@ class PublicationProcessorTest {
         }
 
         @Override
-        public CreatedPosting createPost(Destination destination, PublicationPayload payload) {
+        public CreatedPosting createPost(Destination destination, PublicationPayload payload, UUID idempotencyKey) {
             operations.add("create");
             lastPayload = payload;
             throwIfPresent(createFailure);

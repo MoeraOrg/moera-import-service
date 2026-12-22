@@ -75,7 +75,7 @@ class MoeraRepublishServiceTest {
         assertThat(stories.getLast().getOperations().getEdit()).isEqualTo(Principal.ADMIN);
         assertThat(timeline.getOperations()).isNull();
         assertThat(news.getOperations().getView()).isNull();
-        verify(moeraNode, never()).createPosting(any());
+        verify(moeraNode, never()).createPosting(any(), any());
     }
 
     @Test

@@ -127,7 +127,7 @@ class PublicationRepublishProcessorTest {
         verify(publicationRepublishRepository).awaitStories(17, claim.processingToken(), NOW.plusSeconds(15));
         verifyNoInteractions(publicationPayloadBuilder);
         verify(moeraService, never()).capabilities(any());
-        verify(moeraService, never()).createPost(any(), any());
+        verify(moeraService, never()).createPost(any(), any(), any());
         verify(publicationRepository, never()).updated(anyLong(), any(), anyInt(), any());
     }
 

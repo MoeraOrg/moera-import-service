@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import jakarta.inject.Inject;
 
 import org.jooq.DSLContext;
@@ -271,7 +272,7 @@ class PublicationLinkRewriteIntegrationTest extends PostgresIntegrationTest {
         }
 
         @Override
-        public CreatedPosting createPost(Destination destination, PublicationPayload payload) {
+        public CreatedPosting createPost(Destination destination, PublicationPayload payload, UUID idempotencyKey) {
             this.payload = payload;
             return new CreatedPosting("created-post", Instant.now(), Map.of());
         }

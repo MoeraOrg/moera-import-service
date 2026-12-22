@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import jakarta.inject.Inject;
 
@@ -30,6 +31,7 @@ import static org.moera.importer.persistence.jooq.tables.Messages.MESSAGES;
 import static org.moera.importer.persistence.jooq.tables.Mirrors.MIRRORS;
 import static org.jooq.impl.DSL.notExists;
 import static org.jooq.impl.DSL.coalesce;
+import static org.jooq.impl.DSL.falseCondition;
 import static org.jooq.impl.DSL.selectOne;
 import static org.jooq.impl.DSL.when;
 import static org.moera.importer.persistence.jooq.enums.PublicationMediaStatus.PENDING;
@@ -180,6 +182,17 @@ public class PublicationRepository {
                 List.of(publication.getRepublishLookupUris()), publication.getRepublishDeleting()
             ) : null
         );
+    }
+
+    public Optional<UUID> prepareCreate(PublicationClaim claim) {
+        return dslContext.update(PUBLICATIONS)
+            .set(PUBLICATIONS.CREATE_IDEMPOTENCY_KEY, coalesce(PUBLICATIONS.CREATE_IDEMPOTENCY_KEY, UUID.randomUUID()))
+            .set(PUBLICATIONS.CREATE_REVISION, coalesce(PUBLICATIONS.CREATE_REVISION, claim.targetRevision()))
+            .where(PUBLICATIONS.ID.eq(claim.publicationId()))
+            .and(PUBLICATIONS.PROCESSING_TOKEN.eq(claim.processingToken()))
+            .and(PUBLICATIONS.DESTINATION_POST_ID.isNull())
+            .returningResult(PUBLICATIONS.CREATE_IDEMPOTENCY_KEY)
+            .fetchOptional(PUBLICATIONS.CREATE_IDEMPOTENCY_KEY);
     }
 
     @Transactional
@@ -432,14 +445,21 @@ public class PublicationRepository {
         PublicationDestinationState destinationState
     ) {
         Instant now = clock.instant();
+        // A replay can return the original post without applying the retry's body or pin state.
+        var needsUpdate = created != null ? PUBLICATIONS.CREATE_REVISION.ne(targetRevision) : falseCondition();
         var update = dslContext.update(PUBLICATIONS)
-            .set(PUBLICATIONS.PUBLISHED_REVISION, targetRevision)
-            .set(PUBLICATIONS.DESTINATION_PINNED, destinationState.pinned())
+            .set(
+                PUBLICATIONS.PUBLISHED_REVISION,
+                when(needsUpdate, PUBLICATIONS.PUBLISHED_REVISION).otherwise(targetRevision)
+            )
+            .set(
+                PUBLICATIONS.DESTINATION_PINNED,
+                when(needsUpdate, PUBLICATIONS.DESTINATION_PINNED).otherwise(destinationState.pinned())
+            )
             .set(PUBLICATIONS.ATTEMPTS, 0)
             .set(
                 PUBLICATIONS.NEXT_ATTEMPT_AT,
-                when(PUBLICATIONS.REVISION.eq(targetRevision), (java.time.OffsetDateTime) null)
-                    .otherwise(jooqMappings.offsetDateTime(now))
+                when(PUBLICATIONS.REVISION.ne(targetRevision).or(needsUpdate), jooqMappings.offsetDateTime(now))
             )
             .setNull(PUBLICATIONS.LAST_ERROR)
             .setNull(PUBLICATIONS.FAILURE_TYPE)
@@ -452,7 +472,9 @@ public class PublicationRepository {
                 .setNull(PUBLICATIONS.LEGACY_PROTECTION_CUTOFF)
                 .set(PUBLICATIONS.DESTINATION_CREATED_AT,
                     created != null ? jooqMappings.offsetDateTime(created.createdAt()) : null);
-            if (created == null) {
+            if (created != null) {
+                update.setNull(PUBLICATIONS.CREATE_IDEMPOTENCY_KEY).setNull(PUBLICATIONS.CREATE_REVISION);
+            } else {
                 update.setNull(PUBLICATIONS.REPUBLISH_REQUESTED_AT)
                     .set(PUBLICATIONS.REPUBLISH_LOOKUP_URIS, new String[0])
                     .set(PUBLICATIONS.REPUBLISH_DELETING, false);

@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import jakarta.inject.Inject;
 
@@ -218,13 +219,13 @@ public class MoeraService {
         }
     }
 
-    public CreatedPosting createPost(Destination destination, PublicationPayload payload) {
+    public CreatedPosting createPost(Destination destination, PublicationPayload payload, UUID idempotencyKey) {
         MoeraNode moeraNode = moeraClientFactory.create(destination);
         PostingText posting = posting(payload, true);
         applyProfileAvatar(posting, destination);
         applyClientPostingSettings(posting, loadClientPostingSettings(moeraNode));
         try {
-            var created = moeraNode.createPosting(posting);
+            var created = moeraNode.createPosting(posting, idempotencyKey.toString());
             Map<String, String> storyIds = new LinkedHashMap<>();
             if (created.getFeedReferences() != null) {
                 for (FeedReference reference : created.getFeedReferences()) {

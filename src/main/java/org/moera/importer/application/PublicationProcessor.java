@@ -136,7 +136,12 @@ public class PublicationProcessor {
             deferCreate(claim, retryAt);
             return;
         }
-        CreatedPosting created = moeraService.createPost(context.destination(), payload);
+        var idempotencyKey = publicationRepository.prepareCreate(claim);
+        if (idempotencyKey.isEmpty()) {
+            log(claim, "stale_claim");
+            return;
+        }
+        CreatedPosting created = moeraService.createPost(context.destination(), payload, idempotencyKey.get());
         boolean completed = publicationRepository.created(context, claim.processingToken(), created, payload.pinned());
         complete(claim, "created", completed);
     }

@@ -1,9 +1,13 @@
 package org.moera.importer.persistence;
 
+import java.io.IOException;
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -13,17 +17,28 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.moera.importer.application.FailureSeries;
+import org.moera.importer.application.PublicationProcessor;
 import org.moera.importer.model.BodyFormat;
 import org.moera.importer.model.Message;
 import org.moera.importer.moera.CreatedPosting;
+import org.moera.importer.moera.MoeraClientFactory;
 import org.moera.importer.source.SourceLinkPreview;
 import org.moera.importer.source.SourceMedia;
 import org.moera.importer.source.SourceMessage;
+import org.moera.lib.http.Header;
+import org.moera.lib.http.Response;
+import org.moera.lib.node.MoeraNode;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.moera.importer.persistence.jooq.enums.AccessState.GRANTED;
 import static org.moera.importer.persistence.jooq.enums.PublicationMediaStatus.PENDING;
 import static org.moera.importer.persistence.jooq.enums.PublicationMediaStatus.UPLOADED;
@@ -53,6 +68,12 @@ class PublicationRevisionRaceTest extends PostgresIntegrationTest {
 
     @Inject
     private PublicationRepository publicationRepository;
+
+    @Inject
+    private PublicationProcessor publicationProcessor;
+
+    @MockitoBean
+    private MoeraClientFactory moeraClientFactory;
 
     @BeforeEach
     void clearDatabase() {
@@ -183,6 +204,70 @@ class PublicationRevisionRaceTest extends PostgresIntegrationTest {
         assertThat(claim.attempts()).isEqualTo(3);
         assertThat(claim.processingToken()).isNotEqualTo(expiredToken);
         assertThat(claim.failureSeries().type()).isEqualTo("failure.Type");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void retriesLostCreateResponseAndDeliversInterveningEdits(boolean edited) {
+        Fixture fixture = insertFixture();
+        long publicationId = insertPublication(fixture.mirrorId(), 0, null, OffsetDateTime.now().minusMinutes(1),
+            null, null);
+        dslContext.update(MESSAGES).set(MESSAGES.BODY, "Original").execute();
+        dslContext.insertInto(PUBLICATION_MESSAGES)
+            .set(PUBLICATION_MESSAGES.PUBLICATION_ID, publicationId)
+            .set(PUBLICATION_MESSAGES.MESSAGE_ID, fixture.messageId())
+            .set(PUBLICATION_MESSAGES.POSITION, 0).execute();
+        List<String> createKeys = new ArrayList<>();
+        Map<String, String> updates = new LinkedHashMap<>();
+        when(moeraClientFactory.create(any())).thenReturn(nodeLosingFirstCreateResponse(createKeys, updates));
+
+        var lease = Duration.ofMinutes(5);
+        var first = publicationRepository.claimReady(1, lease).getFirst();
+        publicationProcessor.process(first);
+        var pending = dslContext.selectFrom(PUBLICATIONS).fetchSingle();
+        assertThat(pending.getDestinationPostId()).isNull();
+        assertThat(pending.getCreateIdempotencyKey()).isNotNull();
+        String key = pending.getCreateIdempotencyKey().toString();
+        dslContext.update(DESTINATIONS).setNull(DESTINATIONS.NEXT_CREATE_AT).execute();
+        if (edited) {
+            dslContext.update(MESSAGES).set(MESSAGES.BODY, "Edited").set(MESSAGES.PINNED, true).execute();
+            publicationRepository.reviseForMessage(fixture.messageId());
+        } else {
+            dslContext.update(PUBLICATIONS).set(PUBLICATIONS.NEXT_ATTEMPT_AT, OffsetDateTime.now().minusMinutes(1))
+                .execute();
+        }
+        var retry = publicationRepository.claimReady(1, lease).getFirst();
+        assertThat(retry.processingToken()).isNotEqualTo(first.processingToken());
+        publicationProcessor.process(retry);
+
+        assertThat(createKeys).containsExactly(key, key);
+        var recovered = dslContext.selectFrom(PUBLICATIONS).fetchSingle();
+        assertThat(recovered.getDestinationPostId()).isEqualTo("post");
+        assertThat(recovered.getCreateIdempotencyKey()).isNull();
+        assertThat(recovered.getCreateRevision()).isNull();
+        if (edited) {
+            publicationProcessor.process(publicationRepository.claimReady(1, lease).getFirst());
+            assertThat(updates.get("/moera/api/postings/post")).contains("Edited");
+            assertThat(updates.get("/moera/api/stories/story")).contains("\"pinned\":true");
+        }
+        assertThat(dslContext.selectFrom(PUBLICATIONS).fetchSingle().getPublishedRevision()).isEqualTo(edited ? 1 : 0);
+        assertThat(publicationRepository.claimReady(1, lease)).isEmpty();
+    }
+
+    @Test
+    void recoversTheSameCreateKeyAfterLeaseExpiryAndRejectsTheStaleWorker() {
+        Fixture fixture = insertFixture();
+        var past = OffsetDateTime.now().minusMinutes(1);
+        insertPublication(fixture.mirrorId(), 0, null, past, null, null);
+        insertPublication(fixture.mirrorId(), 0, null, past, null, null);
+        var abandoned = publicationRepository.claimReady(1, Duration.ZERO).getFirst();
+        UUID key = publicationRepository.prepareCreate(abandoned).orElseThrow();
+
+        var claimed = publicationRepository.claimReady(2, Duration.ofMinutes(5));
+        assertThat(claimed.getFirst().publicationId()).isEqualTo(abandoned.publicationId());
+        assertThat(publicationRepository.prepareCreate(abandoned)).isEmpty();
+        assertThat(publicationRepository.prepareCreate(claimed.getFirst())).contains(key);
+        assertThat(publicationRepository.prepareCreate(claimed.getLast()).orElseThrow()).isNotEqualTo(key);
     }
 
     @Test
@@ -354,6 +439,7 @@ class PublicationRevisionRaceTest extends PostgresIntegrationTest {
             null
         );
         PublicationClaim createClaim = publicationRepository.claimReady(1, Duration.ofMinutes(5)).getFirst();
+        UUID firstKey = publicationRepository.prepareCreate(createClaim).orElseThrow();
         Instant createdAt = Instant.parse("2026-10-03T11:00:00Z");
 
         boolean created = publicationRepository.created(
@@ -405,6 +491,51 @@ class PublicationRevisionRaceTest extends PostgresIntegrationTest {
         assertThat(dslContext.fetchCount(PUBLICATION_STORIES)).isZero();
         assertThat(afterDelete.getPublishedRevision()).isEqualTo(2);
         assertThat(afterDelete.getNextAttemptAt()).isNull();
+
+        dslContext.update(PUBLICATIONS)
+            .set(PUBLICATIONS.REVISION, 3)
+            .set(PUBLICATIONS.NEXT_ATTEMPT_AT, OffsetDateTime.now().minusMinutes(1))
+            .where(PUBLICATIONS.ID.eq(publicationId))
+            .execute();
+        var recreate = publicationRepository.claimReady(1, Duration.ofMinutes(5)).getFirst();
+        assertThat(publicationRepository.prepareCreate(recreate).orElseThrow()).isNotEqualTo(firstKey);
+    }
+
+    private MoeraNode nodeLosingFirstCreateResponse(List<String> createKeys, Map<String, String> updates) {
+        return new MoeraNode((url, method, headers, body, file, contentType) -> {
+            String path = URI.create(url).getPath();
+            var keys = headers.stream().filter(header -> header.name().equalsIgnoreCase("Idempotency-Key"))
+                .map(Header::value).toList();
+            if (method.equals("POST")) {
+                assertThat(path).isEqualTo("/moera/api/postings");
+                assertThat(keys).hasSize(1);
+                createKeys.add(keys.getFirst());
+                if (createKeys.size() == 1) {
+                    throw new IOException("Response lost after creation");
+                }
+                return response("""
+                    {"id":"post","createdAt":1700000000,"feedReferences":[{"feedName":"timeline","storyId":"story"}]}
+                    """);
+            }
+            assertThat(keys).isEmpty();
+            if (method.equals("PUT")) {
+                updates.put(path, body);
+                return response("{}");
+            }
+            return switch (path) {
+                case "/moera/api/features" -> response("{\"posting\":{\"sourceFormats\":[\"html\"]}}");
+                case "/moera/api/settings/node" -> response("[{\"name\":\"media.max-size\",\"value\":\"1024\"}]");
+                case "/moera/api/settings/client" -> response("[]");
+                default -> throw new AssertionError(path);
+            };
+        }, "https://destination.example");
+    }
+
+    private Response response(String body) throws IOException {
+        Response response = mock(Response.class);
+        when(response.code()).thenReturn(200);
+        when(response.body()).thenReturn(body);
+        return response;
     }
 
     private Fixture insertFixture() {

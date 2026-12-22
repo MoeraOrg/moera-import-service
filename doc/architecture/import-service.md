@@ -717,6 +717,8 @@ id
 mirror_id
 revision
 published_revision
+create_idempotency_key
+create_revision
 destination_post_id
 destination_created_at
 legacy_protection_cutoff
@@ -758,8 +760,8 @@ revision = 0, published_revision = NULL
 A worker captures the target revision before external work. If the publication changes while the worker is running, a
 successful worker records only its captured target revision; the newer revision remains pending.
 
-`destination_pinned` is the last pin state delivered to the destination. It is nullable until the first successful
-creation and is cleared when the destination post or republished stories are deleted.
+`destination_pinned` is the last known pin state delivered to the destination. It is null before creation,
+after deletion and while a recovered posting needs its pin state synchronized (section 26).
 
 `destination_created_at` is the creation time reported by Moera for the posting or the first discovered feed stories
 of a republish. Edits and retries preserve it. Removing the posting or completing story cleanup clears it for the next
@@ -995,7 +997,8 @@ public class MoeraService {
 
     CreatedPosting createPost(
         Destination destination,
-        PublicationPayload publication
+        PublicationPayload publication,
+        UUID idempotencyKey
     );
 
     void updatePost(
@@ -1066,7 +1069,7 @@ All node API calls share the standard JVM library's `OkHttpTransport`. With the 
 directly to public addresses only. Selecting the development naming server enables the transport's debug mode so
 test nodes can use local addresses. Both modes check redirect targets and follow at most ten redirects per request.
 
-Authentication, Moera IDs, `downsize=true`, API flags, and future idempotency behavior remain inside `MoeraService`.
+Authentication, Moera IDs, `downsize=true`, API flags and HTTP headers remain inside `MoeraService`.
 Durable universal state is represented by explicit columns and relations.
 
 ### 24.1 Publication text format
@@ -1206,7 +1209,7 @@ Delivery flow:
 8. Update an existing posting if the current payload is non-empty.
 9. Update each existing feed story if its effective pin state changed.
 10. Delete an existing posting if all text and media content disappeared.
-11. On success, set `published_revision` to the exact target revision captured by the worker.
+11. Complete only the revision known to have been delivered. Section 26 covers recovery after a lost create response.
 
 `moera.delivery.deletion-window` defaults to 24 hours. A Telegram deletion applies to a destination during the window
 starting at creation in Moera. At the exact deadline and afterward the destination retains that member, including its
@@ -1284,31 +1287,20 @@ fresh republish without completing that revision; otherwise complete deletion of
 feeds have timed out and new forwards are present, diagnose the expired discovery and start a fresh republish after
 cleaning known stories. Retain original membership and owner identity. Never delete or update the original posting.
 
-## 26. Moera create idempotency limitation
+## 26. Moera posting creation and retries
 
-Moera currently does not provide create-post idempotency.
+After acquiring a create slot, the worker records a random UUID and the first target revision in `publications`
+under its lease token. This write commits before the network call. `MoeraService` sends the UUID as the
+[`Idempotency-Key` header](https://moera.org/development/node-api/headers.html) on synchronous posting creation.
+Retries reuse the key across lease changes, restarts and source edits. Unknown outcomes retain their own diagnostics.
 
-Ambiguous failure is therefore unavoidable:
+A node that recognizes the key returns the existing posting without applying the new body. The worker saves the
+returned posting and feed story IDs and clears the pending creation state in the same conditional transaction.
+If the retry carried a newer revision, the worker leaves it pending for a normal update, including story pinning.
+A later creation after a confirmed deletion gets a fresh key.
 
-```text
-create request reaches Moera
-Moera creates the post
-response is lost / client times out
-```
-
-The service cannot know whether creation happened. The initial behavior is to retry, accepting a small risk of
-duplicate posts because silent loss is worse.
-
-An unknown create outcome is logged/diagnosed distinctly.
-
-Future Moera idempotency is an internal `MoeraService` concern. The core does not expose an idempotency capability/key
-abstraction. Any future durable token requires an explicit schema and design change when Moera provides the feature.
-
-The importer does not use `createRemotePosting(...)` or `updateRemotePosting(...)` to work around media compression.
-Those calls are asynchronous and do not return the created posting ID or a trackable result containing it, which would
-break durable create completion and make ambiguous outcomes harder to reconcile. The importer waits for final media as
-described above, then uses synchronous `createPosting(...)` / `updatePosting(...)`, preserving the posting and feed
-story IDs returned by Moera.
+An empty payload never triggers a create request. If a previous response was lost, the importer cannot recover
+the posting ID while the payload stays empty. It retains the key in case content returns.
 
 ## 27. Leasing and concurrency
 
@@ -2054,8 +2046,8 @@ The initial architecture intentionally accepts:
 - if a previously imported Telegram message later maps to an intentionally skipped type, its last supported destination
   representation remains until an explicit deletion or later supported update is observed;
 - source media is not stored permanently;
-- Moera create-post idempotency is currently unavailable, so a rare ambiguous failure can create a duplicate after
-  retry;
+- duplicate prevention requires a destination that supports and retains the key sent on the first create request,
+  as described in section 26;
 - staging files are not shared across mirrors;
 - lease heartbeat is limited to long-running channel polls.
 
@@ -2494,8 +2486,7 @@ The recovery invariant is:
 > A process may terminate at any instruction boundary. After restart, the system must either continue the operation or
 > safely repeat it once its lease expires.
 
-The known exception remains an ambiguous successful Moera create followed by a lost response while the Moera API lacks
-create idempotency.
+Recovery after a lost Moera create response depends on the destination's idempotency support (section 26).
 
 ### 44.1 Staging cleanup
 

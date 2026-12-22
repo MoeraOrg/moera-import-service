@@ -11,6 +11,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,6 +71,7 @@ import static org.mockito.Mockito.when;
 class MoeraServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-08-27T12:00:00Z");
+    private static final UUID IDEMPOTENCY_KEY = UUID.randomUUID();
 
     @TempDir
     private Path temporaryDirectory;
@@ -362,15 +364,15 @@ class MoeraServiceTest {
         created.setId("posting-id");
         created.setCreatedAt(NOW.minusSeconds(2).getEpochSecond());
         created.setFeedReferences(List.of(feedReference("timeline", "story-id")));
-        when(moeraNode.createPosting(any())).thenReturn(created);
+        when(moeraNode.createPosting(any(), anyString())).thenReturn(created);
         PublicationPayload payload = payload();
 
-        CreatedPosting result = moeraService.createPost(destination, payload);
+        CreatedPosting result = moeraService.createPost(destination, payload, IDEMPOTENCY_KEY);
 
         assertThat(result).isEqualTo(new CreatedPosting("posting-id", NOW.minusSeconds(2),
             java.util.Map.of("timeline", "story-id")));
         ArgumentCaptor<PostingText> posting = ArgumentCaptor.forClass(PostingText.class);
-        verify(moeraNode).createPosting(posting.capture());
+        verify(moeraNode).createPosting(posting.capture(), eq(IDEMPOTENCY_KEY.toString()));
         assertThat(posting.getValue().getBodySrc()).isSameAs(payload.bodySrc());
         assertThat(posting.getValue().getPublications()).isEqualTo(payload.publications());
         assertThat(posting.getValue().getExternalSourceUri()).isEqualTo(payload.externalSourceUri());
@@ -381,7 +383,7 @@ class MoeraServiceTest {
         assertThat(posting.getValue().getRejectedReactions().getPositive()).isEmpty();
         assertThat(posting.getValue().getRejectedReactions().getNegative()).isEqualTo("*");
         verify(moeraNode).getClientSettings("client.mercy.posting.");
-        verify(moeraNode, never()).createRemotePosting(anyString(), any());
+        verify(moeraNode, never()).createRemotePosting(anyString(), any(), any());
     }
 
     @Test
@@ -442,16 +444,16 @@ class MoeraServiceTest {
     void putsSynchronizedAvatarIntoEveryCreatedPosting() throws Exception {
         PostingInfo created = new PostingInfo();
         created.setId("posting-id");
-        when(moeraNode.createPosting(any())).thenReturn(created);
+        when(moeraNode.createPosting(any(), anyString())).thenReturn(created);
         Destination destinationWithAvatar = new Destination(
             1, "alice", true, null, null, "avatar-id", "avatar-media-id", "circle", NOW, NOW
         );
         when(moeraClientFactory.create(destinationWithAvatar)).thenReturn(moeraNode);
 
-        moeraService.createPost(destinationWithAvatar, payload());
+        moeraService.createPost(destinationWithAvatar, payload(), IDEMPOTENCY_KEY);
 
         ArgumentCaptor<PostingText> posting = ArgumentCaptor.forClass(PostingText.class);
-        verify(moeraNode).createPosting(posting.capture());
+        verify(moeraNode).createPosting(posting.capture(), anyString());
         assertThat(posting.getValue().getOwnerAvatar().getMediaId()).isEqualTo("avatar-media-id");
         assertThat(posting.getValue().getOwnerAvatar().getShape()).isEqualTo("circle");
         assertThat(posting.getValue().getOwnerAvatar().getOptional()).isTrue();
@@ -479,13 +481,13 @@ class MoeraServiceTest {
                 "client.mercy.posting.reactions-disabled.negative.default", "*"
             )
         );
-        when(moeraNode.createPosting(any())).thenReturn(created);
+        when(moeraNode.createPosting(any(), anyString())).thenReturn(created);
 
-        moeraService.createPost(destination, payload());
-        moeraService.createPost(destination, payload());
+        moeraService.createPost(destination, payload(), IDEMPOTENCY_KEY);
+        moeraService.createPost(destination, payload(), UUID.randomUUID());
 
         ArgumentCaptor<PostingText> posting = ArgumentCaptor.forClass(PostingText.class);
-        verify(moeraNode, times(2)).createPosting(posting.capture());
+        verify(moeraNode, times(2)).createPosting(posting.capture(), anyString());
         PostingText first = posting.getAllValues().get(0);
         PostingText second = posting.getAllValues().get(1);
         assertThat(first.getOperations().getView()).isEqualTo(new Principal("friends"));
@@ -502,9 +504,9 @@ class MoeraServiceTest {
         assertThat(second.getRejectedReactions().getNegative()).isEqualTo("*");
         var order = inOrder(moeraNode);
         order.verify(moeraNode).getClientSettings("client.mercy.posting.");
-        order.verify(moeraNode).createPosting(any());
+        order.verify(moeraNode).createPosting(any(), anyString());
         order.verify(moeraNode).getClientSettings("client.mercy.posting.");
-        order.verify(moeraNode).createPosting(any());
+        order.verify(moeraNode).createPosting(any(), anyString());
     }
 
     @Test
@@ -691,10 +693,10 @@ class MoeraServiceTest {
 
     @Test
     void mapsUnknownCreateOutcomeSeparately() throws Exception {
-        when(moeraNode.createPosting(any()))
+        when(moeraNode.createPosting(any(), anyString()))
             .thenThrow(new MoeraNodeConnectionException(new IOException("connection reset")));
 
-        assertThatThrownBy(() -> moeraService.createPost(destination, payload()))
+        assertThatThrownBy(() -> moeraService.createPost(destination, payload(), IDEMPOTENCY_KEY))
             .isInstanceOf(MoeraOutcomeUnknownException.class);
     }
 
@@ -703,10 +705,10 @@ class MoeraServiceTest {
         when(moeraNode.getClientSettings("client.mercy.posting."))
             .thenThrow(new MoeraNodeConnectionException(new IOException("connection reset")));
 
-        assertThatThrownBy(() -> moeraService.createPost(destination, payload()))
+        assertThatThrownBy(() -> moeraService.createPost(destination, payload(), IDEMPOTENCY_KEY))
             .isInstanceOf(MoeraTemporaryException.class);
 
-        verify(moeraNode, never()).createPosting(any());
+        verify(moeraNode, never()).createPosting(any(), any());
     }
 
     private PublicationPayload payload() {

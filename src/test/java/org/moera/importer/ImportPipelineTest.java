@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import jakarta.inject.Inject;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -716,7 +717,7 @@ class ImportPipelineTest extends PostgresIntegrationTest {
         }
 
         @Override
-        public CreatedPosting createPost(Destination destination, PublicationPayload payload) {
+        public CreatedPosting createPost(Destination destination, PublicationPayload payload, UUID idempotencyKey) {
             requireCompressionFinished();
             operations.add("create");
             createdPayloads.add(payload);
