@@ -567,7 +567,7 @@ class TelegramSourceAdapterTest {
         TdApi.Supergroup supergroup = new TdApi.Supergroup();
         supergroup.id = id;
         supergroup.status = status;
-        supergroup.usernames = new TdApi.Usernames(usernames, new String[0], "", new String[0]);
+        supergroup.usernames = new TdApi.Usernames(usernames, new String[0], "", new String[0], "");
         return new TdApi.UpdateSupergroup(supergroup);
     }
 

@@ -219,7 +219,7 @@ class TdLightTelegramClientTest {
         chat.type = new TdApi.ChatTypeSupergroup(1_809_632_446L, true);
         TdApi.Supergroup supergroup = new TdApi.Supergroup();
         supergroup.usernames = new TdApi.Usernames(
-            new String[] {"example_channel", "secondary_name"}, new String[0], "", new String[0]
+            new String[] {"example_channel", "secondary_name"}, new String[0], "", new String[0], ""
         );
         doReturn(CompletableFuture.completedFuture(chat))
             .when(nativeClient).sendAsync(isA(TdApi.GetChat.class));
@@ -344,7 +344,7 @@ class TdLightTelegramClientTest {
         chat.photo = new TdApi.ChatPhotoInfo();
         chat.photo.big = big;
         TdApi.Supergroup supergroup = new TdApi.Supergroup();
-        supergroup.usernames = new TdApi.Usernames(new String[] {"news"}, new String[0], "", new String[0]);
+        supergroup.usernames = new TdApi.Usernames(new String[] {"news"}, new String[0], "", new String[0], "");
         TdApi.SupergroupFullInfo fullInfo = new TdApi.SupergroupFullInfo();
         fullInfo.description = "😀 Visit https://example.org, mail news@example.org, ask @admin and #ignored";
         doReturn(CompletableFuture.completedFuture(chat))

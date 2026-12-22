@@ -1,7 +1,5 @@
 package org.moera.importer.source.telegram;
 
-import java.io.DataOutput;
-import java.io.IOException;
 import java.util.Arrays;
 
 import it.tdlight.jni.TdApi;
@@ -37,9 +35,13 @@ class TelegramCanonicalHashTest {
         assertThat(TelegramCanonicalHash.body(differentFormatting))
             .isNotEqualTo(TelegramCanonicalHash.body(original));
 
-        TdApi.Message unknownOne = textMessage("text", new TdApi.TextEntity(0, 4, new UnknownEntityType(1)));
-        TdApi.Message unknownTwo = textMessage("text", new TdApi.TextEntity(0, 4, new UnknownEntityType(2)));
-        assertThat(TelegramCanonicalHash.body(unknownOne)).isNotEqualTo(TelegramCanonicalHash.body(unknownTwo));
+        TdApi.Message firstMention = textMessage(
+            "Alex", new TdApi.TextEntity(0, 4, new TdApi.TextEntityTypeMentionName(1))
+        );
+        TdApi.Message secondMention = textMessage(
+            "Alex", new TdApi.TextEntity(0, 4, new TdApi.TextEntityTypeMentionName(2))
+        );
+        assertThat(TelegramCanonicalHash.body(firstMention)).isNotEqualTo(TelegramCanonicalHash.body(secondMention));
     }
 
     @Test
@@ -165,7 +167,7 @@ class TelegramCanonicalHashTest {
                 new TdApi.InlineKeyboardButtonTypeUrl("https://example.org/open")),
             new TdApi.InlineKeyboardButton("Callback", 0, null,
                 new TdApi.InlineKeyboardButtonTypeCallback(new byte[] {1}))
-        }});
+        }}, false);
         message.factCheck = new TdApi.FactCheck(formatted("Fact"), "US");
         byte[] original = TelegramCanonicalHash.body(message);
 
@@ -230,26 +232,6 @@ class TelegramCanonicalHashTest {
         TdApi.File file = new TdApi.File();
         file.remote = new TdApi.RemoteFile(identity + "-remote", identity, false, true, 1);
         return file;
-    }
-
-    private static class UnknownEntityType extends TdApi.TextEntityType {
-
-        private final int value;
-
-        UnknownEntityType(int value) {
-            this.value = value;
-        }
-
-        @Override
-        public int getConstructor() {
-            return 123456789;
-        }
-
-        @Override
-        public void serialize(DataOutput dataOutput) throws IOException {
-            dataOutput.writeInt(value);
-        }
-
     }
 
 }

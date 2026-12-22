@@ -7,26 +7,27 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.1</version>
+        <version>4.2.1</version>
         <relativePath/>
     </parent>
 
     <groupId>org.moera</groupId>
     <artifactId>moera-import</artifactId>
-    <version>0.5.0</version>
+    <version>0.6.0-SNAPSHOT</version>
     <name>Moera Import Service</name>
     <description>Import external channels into Moera</description>
 
     <properties>
         <java.version>25</java.version>
         <maven-checkstyle-plugin.version>3.6.0</maven-checkstyle-plugin.version>
-        <maven-resources-plugin.version>3.4.0</maven-resources-plugin.version>
-        <checkstyle.version>13.9.0</checkstyle.version>
+        <checkstyle.version>14.5.0</checkstyle.version>
         <flexmark.version>0.64.8</flexmark.version>
-        <jsoup.version>1.23.1</jsoup.version>
+        <jackson-2-bom.version>2.23.1</jackson-2-bom.version>
+        <jackson-bom.version>3.1.10</jackson-bom.version>
+        <jsoup.version>1.24.1</jsoup.version>
         <moeralib.version>0.19.5</moeralib.version>
         <moeralib.jvm.version>0.19.2</moeralib.jvm.version>
-        <tdlight.version>3.5.4+td.1.8.66</tdlight.version>
+        <tdlight.version>3.5.9+td.1.8.68</tdlight.version>
     </properties>
 
     <repositories>
@@ -147,7 +148,6 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-resources-plugin</artifactId>
-                <version>${maven-resources-plugin.version}</version>
                 <configuration>
                     <delimiters>
                         <delimiter>^</delimiter>

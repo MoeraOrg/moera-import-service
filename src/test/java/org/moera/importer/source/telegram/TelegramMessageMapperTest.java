@@ -207,7 +207,7 @@ class TelegramMessageMapperTest {
             new TdApi.InlineKeyboardButton("Ignore", 0, null, new TdApi.InlineKeyboardButtonTypeCallback(new byte[0])),
             new TdApi.InlineKeyboardButton("Unsafe", 0, null,
                 new TdApi.InlineKeyboardButtonTypeUrl("javascript:alert(1)"))
-        }});
+        }}, false);
         telegram.factCheck = new TdApi.FactCheck(text("Verified <fact>"), "US");
 
         var mapped = mapped(telegram);
@@ -589,7 +589,7 @@ class TelegramMessageMapperTest {
             new TdApi.MessageGift(),
             new TdApi.MessageGiftedPremium(),
             new TdApi.MessageGiftedStars(),
-            new TdApi.MessageGiftedTon(),
+            new TdApi.MessageGiftedGrams(),
             new TdApi.MessagePremiumGiftCode(),
             new TdApi.MessageUpgradedGift(),
             new TdApi.MessageUpgradedGiftPurchaseOffer(),

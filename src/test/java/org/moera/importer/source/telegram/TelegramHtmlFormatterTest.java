@@ -1,7 +1,5 @@
 package org.moera.importer.source.telegram;
 
-import java.io.DataOutput;
-import java.io.IOException;
 import java.util.stream.Stream;
 
 import it.tdlight.jni.TdApi;
@@ -92,9 +90,9 @@ class TelegramHtmlFormatterTest {
     }
 
     @Test
-    void keepsCustomEmojiPlainEntitiesAndUnknownEntitiesVisible() {
+    void keepsCustomEmojiAndUnsupportedEntitiesVisible() {
         assertThat(telegramHtmlFormatter.format(formatted(
-            "😀 #tag $cash /command 1234 01:23 date unknown",
+            "😀 #tag $cash /command 1234 01:23 date address",
             entity(0, 2, new TdApi.TextEntityTypeCustomEmoji(123)),
             entity(3, 4, new TdApi.TextEntityTypeHashtag()),
             entity(8, 5, new TdApi.TextEntityTypeCashtag()),
@@ -102,8 +100,8 @@ class TelegramHtmlFormatterTest {
             entity(23, 4, new TdApi.TextEntityTypeBankCardNumber()),
             entity(28, 5, new TdApi.TextEntityTypeMediaTimestamp(83)),
             entity(34, 4, new TdApi.TextEntityTypeDateTime()),
-            entity(39, 7, new UnknownTextEntityType())
-        ))).isEqualTo("<p>😀 #tag $cash /command 1234 01:23 date unknown</p>");
+            entity(39, 7, new TdApi.TextEntityTypeTonAddress())
+        ))).isEqualTo("<p>😀 #tag $cash /command 1234 01:23 date address</p>");
     }
 
     @Test
@@ -136,19 +134,6 @@ class TelegramHtmlFormatterTest {
 
     private static TdApi.TextEntity entity(int offset, int length, TdApi.TextEntityType type) {
         return new TdApi.TextEntity(offset, length, type);
-    }
-
-    private static class UnknownTextEntityType extends TdApi.TextEntityType {
-
-        @Override
-        public int getConstructor() {
-            return 123456789;
-        }
-
-        @Override
-        public void serialize(DataOutput dataOutput) throws IOException {
-        }
-
     }
 
 }
