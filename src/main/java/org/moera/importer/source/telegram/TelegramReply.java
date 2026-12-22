@@ -10,7 +10,7 @@ import org.springframework.util.StringUtils;
 
 record TelegramReply(String name, String url, TdApi.FormattedText text) {
 
-    private static final int MAX_EXCERPT_LENGTH = 45;
+    private static final int MAX_EXCERPT_LENGTH = 53;
 
     static TelegramReply resolve(TdApi.MessageReplyTo replyTo, TelegramForwardMetadataResolver metadataResolver) {
         if (!(replyTo instanceof TdApi.MessageReplyToMessage reply)) {

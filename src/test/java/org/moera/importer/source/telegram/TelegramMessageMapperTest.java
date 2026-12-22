@@ -252,7 +252,7 @@ class TelegramMessageMapperTest {
 
     @Test
     void preservesSelectedQuoteWhenTheOriginalChannelIsUnknown() {
-        String excerpt = "Excel — один из камней, на которых стоит Microsoft.";
+        String excerpt = "Сегодня Excel — один из камней, на которых стоит Microsoft.";
         TdApi.Message telegram = message(new TdApi.MessageText(text("Response"), null, null));
         telegram.replyTo = new TdApi.MessageReplyToMessage(
             0, 0, new TdApi.TextQuote(text(excerpt), 0, true), 0, "", null, 0, null
@@ -265,21 +265,23 @@ class TelegramMessageMapperTest {
     void shortensOriginalTextWhenTelegramDoesNotSupplyAQuote() {
         TdApi.Message telegram = message(new TdApi.MessageText(text("Response"), null, null));
         TdApi.MessageText original = new TdApi.MessageText(
-            text("Excel — один из камней, на которых стоит Microsoft."), null, null
+            text("Сегодня Excel — один из камней, на которых стоит Microsoft."), null, null
         );
         telegram.replyTo = new TdApi.MessageReplyToMessage(0, 0, null, 0, "", null, 0, original);
 
         var initial = mapped(telegram);
 
         assertThat(initial.body())
-            .isEqualTo("<blockquote>Excel — один из камней, на которых стоит Micr…</blockquote><p>Response</p>");
+            .isEqualTo(
+                "<blockquote>Сегодня Excel — один из камней, на которых стоит Micr…</blockquote><p>Response</p>"
+            );
         original.text.text += " Продолжение оригинального поста.";
         assertThat(mapped(telegram).sourceBodyHash()).containsExactly(initial.sourceBodyHash());
     }
 
     @Test
     void clipsAutomaticQuoteFormattingWithoutSplittingAnEmoji() {
-        String excerpt = "Excel — один из камней, на которых стоит ABC👩‍💻";
+        String excerpt = "Сегодня Excel — один из камней, на которых стоит ABC👩‍💻";
         String original = excerpt + " and more text";
         TdApi.FormattedText quote = new TdApi.FormattedText(original, new TdApi.TextEntity[] {
             new TdApi.TextEntity(0, original.length(), new TdApi.TextEntityTypeBold())
@@ -295,7 +297,7 @@ class TelegramMessageMapperTest {
 
     @Test
     void doesNotCreateAnAnchorToACutOffUrlInAnAutomaticQuote() {
-        String original = "Excel — один из камней, на которых стоит https://t.me/news/42";
+        String original = "Сегодня Excel — один из камней, на которых стоит https://t.me/news/42";
         int urlStart = original.indexOf("https");
         TdApi.FormattedText quote = new TdApi.FormattedText(original, new TdApi.TextEntity[] {
             new TdApi.TextEntity(urlStart, original.length() - urlStart, new TdApi.TextEntityTypeUrl())
@@ -306,7 +308,9 @@ class TelegramMessageMapperTest {
         );
 
         assertThat(mapped(telegram).body())
-            .isEqualTo("<blockquote>Excel — один из камней, на которых стоит http…</blockquote><p>Response</p>");
+            .isEqualTo(
+                "<blockquote>Сегодня Excel — один из камней, на которых стоит http…</blockquote><p>Response</p>"
+            );
     }
 
     @Test

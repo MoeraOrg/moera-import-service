@@ -1956,7 +1956,7 @@ The fact-check country code is ignored, and no block is emitted when TDLib has n
 A reply to a Telegram message starts with a `<blockquote>` containing the original channel title linked to the
 exact message and the formatted quote on a new line. Public links include `?single` to select one message within
 a media album. The adapter prefers the quote supplied by TDLib, then uses the original message's text or caption
-when available. Automatically selected excerpts keep at most 45 Unicode grapheme clusters before an ellipsis.
+when available. Automatically selected excerpts keep at most 53 Unicode grapheme clusters before an ellipsis.
 Manually selected quotes retain their full text. The adapter resolves the target by chat and message ID, falling
 back to a channel origin supplied by TDLib when those IDs are missing. If Telegram cannot supply the link or text,
 the block includes the available title, link, or quote. Replies without any of those fields add no block.
