@@ -95,8 +95,26 @@ class PublicationBuilderTest extends PostgresIntegrationTest {
 
     private SourceMessage forwardedMessage(String id, long secondsAgo, String name, String uri) {
         return new SourceMessage(id, false, false, NOW.minusSeconds(secondsAgo), id, BodyFormat.HTML,
-            hash(id.hashCode()), null, new ForwardAttribution(name, uri), JsonNodeFactory.instance.objectNode(),
+            hash(id.hashCode()), null, new ForwardAttribution(name, uri), null, JsonNodeFactory.instance.objectNode(),
             List.of(), List.of());
+    }
+
+    @Test
+    void passesPersistedReplyQuotesToTheSourceGroupingPolicy() {
+        long mirrorId = insertMirror();
+        messageRepository.ingest(1, reply("one", 100, "First"));
+        messageRepository.ingest(1, reply("two", 90, "First"));
+        messageRepository.ingest(1, reply("three", 80, "Second"));
+
+        publicationBuilder.build(mirrorId);
+
+        assertPublicationGroups(List.of(List.of("one", "two"), List.of("three")));
+    }
+
+    private SourceMessage reply(String id, long secondsAgo, String excerpt) {
+        return new SourceMessage(id, false, false, NOW.minusSeconds(secondsAgo), id, BodyFormat.HTML,
+            hash(id.hashCode()), null, null, "<blockquote>" + excerpt + "</blockquote>",
+            JsonNodeFactory.instance.objectNode(), List.of(), List.of());
     }
 
     @Test
@@ -514,7 +532,8 @@ class PublicationBuilderTest extends PostgresIntegrationTest {
         public GroupingRelation groupingRelation(SourceMessage previous, SourceMessage next) {
             String previousName = previous.forwardAttribution() != null ? previous.forwardAttribution().name() : null;
             String nextName = next.forwardAttribution() != null ? next.forwardAttribution().name() : null;
-            if (!Objects.equals(previousName, nextName)) {
+            if (!Objects.equals(previousName, nextName)
+                || !Objects.equals(previous.replyQuoteHtml(), next.replyQuoteHtml())) {
                 return GroupingRelation.MUST_SEPARATE;
             }
             if (previous.sourceId().equals("force-group-1") && next.sourceId().equals("force-group-2")) {

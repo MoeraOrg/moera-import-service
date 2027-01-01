@@ -17,6 +17,7 @@ public record SourceMessage(
     byte[] sourceBodyHash,
     String externalSourceUri,
     ForwardAttribution forwardAttribution,
+    String replyQuoteHtml,
     JsonNode sourceData,
     List<SourceMedia> media,
     List<SourceLinkPreview> linkPreviews
@@ -34,8 +35,8 @@ public record SourceMessage(
         List<SourceMedia> media,
         List<SourceLinkPreview> linkPreviews
     ) {
-        this(sourceId, deleted, pinned, publishedAt, body, bodyFormat, sourceBodyHash, null, null, sourceData, media,
-            linkPreviews);
+        this(sourceId, deleted, pinned, publishedAt, body, bodyFormat, sourceBodyHash, null, null, null, sourceData,
+            media, linkPreviews);
     }
 
     public SourceMessage {

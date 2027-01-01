@@ -399,7 +399,7 @@ class PublicationRepublishProcessorTest {
 
     private PublicationContext.Member member(long id, String uri, boolean deleted) {
         return new PublicationContext.Member(new Message(id, 3, Long.toString(id), 0, deleted, true,
-            NOW.minusSeconds(20 - id), "Forwarded", BodyFormat.HTML, new byte[32], uri, null,
+            NOW.minusSeconds(20 - id), "Forwarded", BodyFormat.HTML, new byte[32], uri, null, null,
             JsonNodeFactory.instance.objectNode(), NOW, NOW), List.of());
     }
 

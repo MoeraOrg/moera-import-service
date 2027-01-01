@@ -83,6 +83,7 @@ class MessageRepositoryTest extends PostgresIntegrationTest {
             bodyHash,
             "https://example.org/source",
             new ForwardAttribution("Original author", "https://example.org/author"),
+            "<blockquote>Reply</blockquote>",
             JsonNodeFactory.instance.objectNode().put("source", "message"),
             List.of(
                 new SourceMedia(
@@ -121,6 +122,7 @@ class MessageRepositoryTest extends PostgresIntegrationTest {
         assertThat(message.getExternalSourceUri()).isEqualTo("https://example.org/source");
         assertThat(message.getForwardName()).isEqualTo("Original author");
         assertThat(message.getForwardUri()).isEqualTo("https://example.org/author");
+        assertThat(jooqMappings.message(message).replyQuoteHtml()).isEqualTo("<blockquote>Reply</blockquote>");
         assertThat(jooqMappings.jsonNode(message.getSourceData()).path("source").asText()).isEqualTo("message");
 
         var media = dslContext.selectFrom(MEDIA).orderBy(MEDIA.POSITION).fetch();
@@ -131,6 +133,27 @@ class MessageRepositoryTest extends PostgresIntegrationTest {
         assertThat(media.getLast().getSourceId()).isEqualTo("media-2");
         assertThat(media.getLast().getPosition()).isEqualTo(1);
         assertThat(media.getLast().getSourceHash()).containsExactly(secondMediaHash);
+    }
+
+    @Test
+    void persistsEditedAndRemovedReplyQuotesWithoutChangingTheCaption() {
+        long channelId = insertChannel();
+        messageRepository.ingest(channelId, reply("<blockquote>First</blockquote>"));
+
+        IngestResult edited = messageRepository.ingest(channelId, reply("<blockquote>Second</blockquote>"));
+
+        assertChangedAtRevisionOne(edited);
+        var message = jooqMappings.message(dslContext.selectFrom(MESSAGES).fetchSingle());
+        assertThat(message.body()).isEqualTo("<p>Caption</p>");
+        assertThat(message.replyQuoteHtml()).isEqualTo("<blockquote>Second</blockquote>");
+        assertThat(messageRepository.ingest(channelId, reply(message.replyQuoteHtml())).changed()).isFalse();
+        assertThat(messageRepository.ingest(channelId, reply(null)).revision()).isEqualTo(2);
+        assertThat(jooqMappings.message(dslContext.selectFrom(MESSAGES).fetchSingle()).replyQuoteHtml()).isNull();
+    }
+
+    private SourceMessage reply(String quote) {
+        return new SourceMessage("reply", false, false, Instant.EPOCH, "<p>Caption</p>", BodyFormat.HTML,
+            hash(1), null, null, quote, JsonNodeFactory.instance.objectNode(), List.of(), List.of());
     }
 
     @Test

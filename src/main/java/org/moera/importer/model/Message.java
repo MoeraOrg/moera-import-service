@@ -19,6 +19,7 @@ public record Message(
     byte[] sourceBodyHash,
     String externalSourceUri,
     ForwardAttribution forwardAttribution,
+    String replyQuoteHtml,
     JsonNode sourceData,
     Instant createdAt,
     Instant updatedAt
@@ -40,7 +41,7 @@ public record Message(
         Instant updatedAt
     ) {
         this(id, channelId, sourceId, revision, deleted, pinned, publishedAt, body, bodyFormat, sourceBodyHash, null,
-            null, sourceData, createdAt, updatedAt);
+            null, null, sourceData, createdAt, updatedAt);
     }
 
     public Message {

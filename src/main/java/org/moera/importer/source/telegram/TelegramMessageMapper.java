@@ -85,7 +85,7 @@ public class TelegramMessageMapper {
             }
             Attribution attribution = attribution(message.forwardInfo);
             TelegramReply reply = TelegramReply.resolve(message.replyTo, metadataResolver);
-            String body = decorateBody(message, content.body(), reply);
+            String body = decorateBody(message, content.body());
             ObjectNode sourceData = JsonNodeFactory.instance.objectNode();
             if (message.mediaAlbumId != 0) {
                 sourceData.put("mediaAlbumId", message.mediaAlbumId);
@@ -104,7 +104,8 @@ public class TelegramMessageMapper {
                 Long.toString(message.id), false, message.isPinned, Instant.ofEpochSecond(message.date),
                 body, BodyFormat.HTML,
                 TelegramCanonicalHash.body(message, sourceData, externalSourceUri, forwardAttribution, reply),
-                externalSourceUri, forwardAttribution, sourceData, content.media(), content.linkPreviews()
+                externalSourceUri, forwardAttribution, replyQuoteHtml(reply), sourceData,
+                content.media(), content.linkPreviews()
             ));
         } catch (InvalidContentException e) {
             return skipped(TelegramSkipReason.INVALID_CONTENT);
@@ -196,10 +197,8 @@ public class TelegramMessageMapper {
         }
     }
 
-    private String decorateBody(TdApi.Message message, String content, TelegramReply reply) {
-        var body = new StringBuilder();
-        appendReply(body, reply);
-        body.append(content);
+    private String decorateBody(TdApi.Message message, String content) {
+        var body = new StringBuilder(content);
         appendButtons(body, message.replyMarkup);
         if (message.factCheck != null && message.factCheck.text != null
             && !blank(message.factCheck.text.text)) {
@@ -209,10 +208,11 @@ public class TelegramMessageMapper {
         return body.toString();
     }
 
-    private void appendReply(StringBuilder body, TelegramReply reply) {
+    private String replyQuoteHtml(TelegramReply reply) {
         if (reply == null) {
-            return;
+            return null;
         }
+        var body = new StringBuilder();
         String label = reply.name() != null ? reply.name() : reply.url();
         if (reply.url() != null) {
             String url = escape(reply.url());
@@ -227,7 +227,7 @@ public class TelegramMessageMapper {
             }
             body.append(fragment(reply.text()));
         }
-        body.append("</blockquote>");
+        return body.append("</blockquote>").toString();
     }
 
     private void appendButtons(StringBuilder body, TdApi.ReplyMarkup replyMarkup) {

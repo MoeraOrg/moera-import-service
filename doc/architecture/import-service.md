@@ -122,6 +122,15 @@ destinations.
 `V013` adds indexes on lowercase message source URIs and channel public usernames for local Telegram-to-Moera link
 lookup. It does not rewrite source content or schedule existing publications for delivery.
 
+### 4.6 Separate reply quotes
+
+`V018` moves identifiable leading Telegram reply blocks from `messages.body` to `messages.reply_quote_html`.
+It recognizes the mapper's linked reply markup and the former `hasReplyQuote` marker. Unmarked quotes without
+links stay in the body because they may be ordinary quoted text. The migration preserves source hashes, message
+revisions, and publication membership. It schedules one update per existing Moera posting where at least two
+members retained by `publication_message_states` have identical non-null reply HTML. This increments the
+publication revision and resets retry state while preserving the posting ID and published revision.
+
 ## 5. Source types
 
 `source_type` is a PostgreSQL enum. The initial migration contains only:
@@ -377,6 +386,7 @@ source_body_hash
 external_source_uri
 forward_name
 forward_uri
+reply_quote_html
 source_data JSONB
 created_at
 updated_at
@@ -395,6 +405,8 @@ forward attribution exists, while `forward_uri` is optional. These values are un
 encoded in `source_data`.
 
 Forward attribution is stored separately from `body` and is rendered when the publication payload is composed.
+The optional `reply_quote_html` holds a complete sanitized HTML reply block, independently of the message body
+and its format. It is null when there is no displayable reply.
 
 ## 12. Message body
 
@@ -1119,6 +1131,11 @@ form separate publications. No `<hr>` is inserted for forward attribution.
 
 Existing publication membership remains immutable. If an existing publication contains different forward sources,
 including after a source edit, each consecutive run receives its own attribution without an extra separator.
+
+After grouping, the payload builder adds the first available reply quote from non-deleted members once above the
+joined text, following any initial forward attribution. It converts the quote to the selected format even when
+all captions are empty. The same first-quote rule applies to immutable publications containing different quotes
+after edits or an upgrade. Ordinary block quotes remain part of each message body.
 
 Ordered universal link previews are collected from member messages after deleted messages are removed. They are
 deduplicated by URL; the first preview and its image win. The resulting values populate Moera `Body.linkPreviews`.
@@ -1954,8 +1971,8 @@ back to a channel origin supplied by TDLib when those IDs are missing. If Telegr
 the block includes the available title, link, or quote. Replies without any of those fields add no block.
 
 The displayed reply text, formatting, title, and link participate in the canonical body hash. The quote position
-is ignored. The reply block is stored in the ordinary HTML body and does not affect
-forward attribution or media attachments.
+is ignored. The adapter supplies the rendered block separately as `SourceMessage.replyQuoteHtml`. The message
+body contains only the message's own content, buttons, and fact-check.
 
 Interaction/reaction/view/forward counters, unread reactions, import/via-bot metadata, message effects, sender
 boost/tag, paid-message/suggested-post data, summary language, and auto-delete/self-destruct timing are ignored.
@@ -2019,8 +2036,11 @@ non-forwarded messages, yields `MUST_SEPARATE`, even when album IDs match. Publi
 trailing numeric message ID; names are compared only when both links are absent. A known link and an absent link are
 different sources.
 
-For matching forward sources, Telegram `media_album_id` stays in source-specific message data and provides a strong
-grouping hint:
+Different reply quotes also yield `MUST_SEPARATE`, including a transition between a reply and a message without
+a quote. The adapter compares the complete rendered HTML, including the target link, before link replacement.
+
+For matching forward sources and reply quotes, Telegram `media_album_id` stays in source-specific message data
+and provides a strong grouping hint:
 
 ```text
 same non-zero media_album_id      -> MUST_GROUP

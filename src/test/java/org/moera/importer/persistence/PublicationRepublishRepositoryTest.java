@@ -220,7 +220,7 @@ class PublicationRepublishRepositoryTest extends PostgresIntegrationTest {
             org.moera.importer.application.Sha256.digest(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
             "https://t.me/" + username + "/" + publicId,
             originalId != null ? new ForwardAttribution("Original", "https://t.me/original/" + originalId) : null,
-            data, media ? List.of(new SourceMedia("media-" + publicId, 0, "image/png", "image.png", 10L,
+            null, data, media ? List.of(new SourceMedia("media-" + publicId, 0, "image/png", "image.png", 10L,
                 new byte[32], JsonNodeFactory.instance.objectNode())) : List.of(), List.of()
         )).messageId();
     }

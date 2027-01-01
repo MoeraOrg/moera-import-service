@@ -142,6 +142,81 @@ class PublicationPayloadBuilderTest {
     }
 
     @Test
+    void keepsOneReplyQuoteAndAllPhotosAndCaptionsInAnAlbum() {
+        String quote = "<blockquote cite=\"https://t.me/news/10?single\">"
+            + "<a href=\"https://t.me/news/10?single\">News</a><br><b>Original</b></blockquote>";
+        PublicationContext context = context(
+            config("timeline"),
+            List.of(
+                member(reply(1, "<p>First</p>", quote)),
+                member(reply(2, "<p>Second</p>", quote)),
+                member(reply(3, "", quote))
+            ),
+            List.of(
+                delivered(media(11, 1, 0), "one", "hash1"),
+                delivered(media(12, 2, 0), "two", "hash2"),
+                delivered(media(13, 3, 0), "three", "hash3")
+            )
+        );
+
+        PublicationPayload payload = publicationPayloadBuilder.build(context, capabilities(HTML));
+
+        assertThat(payload.bodySrc().getText()).isEqualTo(quote + "<p>First</p><p>Second</p>");
+        assertThat(payload.media()).extracting(MediaToAttach::getLocalMediaId).containsExactly("one", "two", "three");
+        assertThat(publicationPayloadBuilder.build(context, capabilities(PLAIN_TEXT)).bodySrc().getText())
+            .isEqualTo("News\nOriginal\n\nFirst\n\nSecond");
+    }
+
+    @Test
+    void preservesOrdinaryBlockquotesInReplyCaptions() {
+        String quote = "<blockquote>Original</blockquote>";
+        PublicationContext context = context(
+            config("timeline"),
+            List.of(member(reply(1, quote, quote)), member(reply(2, quote, quote))),
+            List.of()
+        );
+
+        PublicationPayload payload = publicationPayloadBuilder.build(context, capabilities(HTML));
+
+        assertThat(payload.bodySrc().getText()).isEqualTo(quote + quote + quote);
+    }
+
+    @Test
+    void takesFirstSurvivingQuoteForAnExistingMixedPublication() {
+        PublicationContext context = context(
+            config("timeline"),
+            List.of(
+                member(message(1, "", true, null, null, "<blockquote>Deleted</blockquote>")),
+                member(message(2, "<p>First</p>", BodyFormat.HTML)),
+                member(reply(3, "", "<blockquote>Original</blockquote>")),
+                member(reply(4, "<p>Second</p>", "<blockquote>Edited</blockquote>"))
+            ),
+            List.of()
+        );
+
+        PublicationPayload payload = publicationPayloadBuilder.build(context, capabilities(HTML));
+
+        assertThat(payload.bodySrc().getText()).isEqualTo("<blockquote>Original</blockquote><p>First</p><p>Second</p>");
+    }
+
+    @Test
+    void placesReplyAfterForwardAttributionEvenWithoutCaptions() {
+        var origin = new ForwardAttribution("Origin", null);
+        String quote = "<blockquote>Original</blockquote>";
+        PublicationContext context = context(
+            config("timeline"),
+            List.of(member(message(1, "", false, null, origin, quote)),
+                member(message(2, "", false, null, origin, quote))),
+            List.of()
+        );
+
+        assertThat(publicationPayloadBuilder.build(context, capabilities(HTML)).bodySrc().getText())
+            .isEqualTo("<p>Origin</p>" + quote);
+        assertThat(publicationPayloadBuilder.build(context, capabilities(PLAIN_TEXT)).bodySrc().getText())
+            .isEqualTo("Origin\n\nOriginal");
+    }
+
+    @Test
     void addsFirstOriginalPostAttributionOnceForMessagesFromTheSameChannel() {
         PublicationContext context = context(
             config("timeline"),
@@ -369,9 +444,24 @@ class PublicationPayloadBuilderTest {
         String externalSourceUri,
         ForwardAttribution forwardAttribution
     ) {
+        return message(id, body, deleted, externalSourceUri, forwardAttribution, null);
+    }
+
+    private Message reply(long id, String body, String quote) {
+        return message(id, body, false, null, null, quote);
+    }
+
+    private Message message(
+        long id,
+        String body,
+        boolean deleted,
+        String externalSourceUri,
+        ForwardAttribution forwardAttribution,
+        String replyQuoteHtml
+    ) {
         return new Message(
             id, 1, Long.toString(id), 0, deleted, false, NOW, body, BodyFormat.HTML, new byte[] { 1 },
-            externalSourceUri, forwardAttribution, objectNode(), NOW, NOW
+            externalSourceUri, forwardAttribution, replyQuoteHtml, objectNode(), NOW, NOW
         );
     }
 

@@ -271,6 +271,7 @@ class PollIngestTest extends PostgresIntegrationTest {
             bodyHash,
             "https://example.org/source",
             new ForwardAttribution("Original author", "https://example.org/author"),
+            null,
             JsonNodeFactory.instance.objectNode(),
             List.of(new SourceMedia(
                 "preview-image",

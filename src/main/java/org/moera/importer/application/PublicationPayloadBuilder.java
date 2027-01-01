@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.regex.Pattern;
 
 import com.vladsch.flexmark.html.HtmlRenderer;
@@ -39,7 +40,7 @@ public class PublicationPayloadBuilder {
             .toList();
         SourceFormat format = selectFormat(members, capabilities);
         Body body = new Body();
-        body.setText(joinBodies(members, format));
+        body.setText(composeBody(members, format));
         PublicationPreviews previews = PublicationPreviews.select(members);
         body.setLinkPreviews(previews.linkPreviews(context.media()));
         List<MediaToAttach> media = previews.attachments(context.media(), Set.of());
@@ -80,28 +81,37 @@ public class PublicationPayloadBuilder {
         return SourceFormat.PLAIN_TEXT;
     }
 
-    private String joinBodies(List<PublicationContext.Member> members, SourceFormat format) {
-        var result = new StringBuilder();
-        ForwardAttribution previousAttribution = null;
+    private String composeBody(List<PublicationContext.Member> members, SourceFormat format) {
+        if (members.isEmpty()) {
+            return "";
+        }
+        String separator = format == SourceFormat.HTML ? "" : "\n\n";
+        var bodies = new StringJoiner(separator);
+        ForwardAttribution firstAttribution = members.getFirst().message().forwardAttribution();
+        ForwardAttribution previousAttribution = firstAttribution;
         for (PublicationContext.Member member : members) {
             Message message = member.message();
             ForwardAttribution attribution = message.forwardAttribution();
             if (attribution != null && !TelegramForwardAttribution.sameSource(previousAttribution, attribution)) {
-                appendBody(result, convert(attributionHtml(attribution), BodyFormat.HTML, format), format);
+                bodies.add(convert(attributionHtml(attribution), BodyFormat.HTML, format));
             }
             if (!message.body().isBlank()) {
-                appendBody(result, convert(message.body(), message.bodyFormat(), format), format);
+                bodies.add(convert(message.body(), message.bodyFormat(), format));
             }
             previousAttribution = attribution;
         }
-        return result.toString();
-    }
 
-    private void appendBody(StringBuilder result, String body, SourceFormat format) {
-        if (!result.isEmpty() && format != SourceFormat.HTML) {
-            result.append("\n\n");
+        var result = new StringJoiner(separator);
+        if (firstAttribution != null) {
+            result.add(convert(attributionHtml(firstAttribution), BodyFormat.HTML, format));
         }
-        result.append(body);
+        members.stream()
+            .map(PublicationContext.Member::message)
+            .map(Message::replyQuoteHtml)
+            .filter(Objects::nonNull)
+            .findFirst()
+            .ifPresent(quote -> result.add(convert(quote, BodyFormat.HTML, format)));
+        return result.merge(bodies).toString();
     }
 
     private String attributionHtml(ForwardAttribution attribution) {

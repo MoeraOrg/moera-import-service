@@ -464,7 +464,7 @@ class PublicationRepublishIntegrationTest extends PostgresIntegrationTest {
             Sha256.digest(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
             "https://t.me/" + (originalId != null ? "forwarding" : "original") + "/" + id,
             originalId != null ? new ForwardAttribution("Original", "https://t.me/original/" + originalId) : null,
-            data, List.of(), List.of()));
+            null, data, List.of(), List.of()));
     }
 
     private long channel(String id, String name) {

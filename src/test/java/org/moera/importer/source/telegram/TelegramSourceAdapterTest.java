@@ -324,6 +324,37 @@ class TelegramSourceAdapterTest {
     }
 
     @Test
+    void separatesDifferentReplyQuotesEvenWithinAnAlbum() {
+        SourceMessage first = reply(1, "First", 7);
+
+        assertThat(adapter.groupingRelation(first, reply(2, "Second", 7)))
+            .isEqualTo(GroupingRelation.MUST_SEPARATE);
+        assertThat(adapter.groupingRelation(first, reply(3, "First", 7)))
+            .isEqualTo(GroupingRelation.MUST_GROUP);
+        assertThat(adapter.groupingRelation(first, reply(4, "First", 0)))
+            .isEqualTo(GroupingRelation.UNKNOWN);
+    }
+
+    @Test
+    void separatesRepliesFromNonRepliesInBothDirections() {
+        SourceMessage reply = reply(1, "Original", 0);
+        SourceMessage ordinary = groupingMessage(2, null, 0);
+
+        assertThat(adapter.groupingRelation(reply, ordinary)).isEqualTo(GroupingRelation.MUST_SEPARATE);
+        assertThat(adapter.groupingRelation(ordinary, reply)).isEqualTo(GroupingRelation.MUST_SEPARATE);
+    }
+
+    private SourceMessage reply(long id, String quote, long albumId) {
+        TdApi.Message telegram = message(1, id, "Caption " + id);
+        telegram.mediaAlbumId = albumId;
+        var text = new TdApi.FormattedText(quote, new TdApi.TextEntity[0]);
+        telegram.replyTo = new TdApi.MessageReplyToMessage(
+            0, 0, new TdApi.TextQuote(text, 0, true), 0, "", null, 0, null
+        );
+        return ((TelegramMappingResult.Mapped) new TelegramMessageMapper().map(telegram)).message();
+    }
+
+    @Test
     void separatesDifferentForwardSourcesEvenInTheSameAlbum() {
         SourceMessage previous = groupingMessage(1, new ForwardAttribution("Origin", "https://t.me/origin/10"), 7);
         SourceMessage next = groupingMessage(2, new ForwardAttribution("Origin", "https://t.me/other/11"), 7);
@@ -367,7 +398,7 @@ class TelegramSourceAdapterTest {
 
     private SourceMessage groupingMessage(long id, ForwardAttribution attribution, long albumId) {
         return new SourceMessage(Long.toString(id), false, false, Instant.EPOCH, "body", BodyFormat.HTML,
-            new byte[32], null, attribution, JsonNodeFactory.instance.objectNode().put("mediaAlbumId", albumId),
+            new byte[32], null, attribution, null, JsonNodeFactory.instance.objectNode().put("mediaAlbumId", albumId),
             List.of(), List.of());
     }
 

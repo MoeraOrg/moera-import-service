@@ -296,8 +296,9 @@ class TdLightTelegramClientTest {
 
         var mapped = ((TelegramMappingResult.Mapped) mapper.map(reply)).message();
 
-        assertThat(mapped.body()).isEqualTo("<blockquote cite=\"https://t.me/c/1001/42\">"
-            + "<a href=\"https://t.me/c/1001/42\">Private channel</a><br>Photo caption</blockquote><p>Response</p>");
+        assertThat(mapped.body()).isEqualTo("<p>Response</p>");
+        assertThat(mapped.replyQuoteHtml()).isEqualTo("<blockquote cite=\"https://t.me/c/1001/42\">"
+            + "<a href=\"https://t.me/c/1001/42\">Private channel</a><br>Photo caption</blockquote>");
         assertThat(mapped.externalSourceUri()).isEqualTo("https://t.me/c/1001/100");
         assertThat(mapped.media()).isEmpty();
         ArgumentCaptor<TdApi.GetMessage> request = ArgumentCaptor.forClass(TdApi.GetMessage.class);
@@ -324,8 +325,8 @@ class TdLightTelegramClientTest {
 
         var mapped = ((TelegramMappingResult.Mapped) mapper.map(reply)).message();
 
-        assertThat(mapped.body())
-            .isEqualTo("<blockquote>Private channel<br>Saved excerpt</blockquote><p>Response</p>");
+        assertThat(mapped.body()).isEqualTo("<p>Response</p>");
+        assertThat(mapped.replyQuoteHtml()).isEqualTo("<blockquote>Private channel<br>Saved excerpt</blockquote>");
     }
 
     @Test

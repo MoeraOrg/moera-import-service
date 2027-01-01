@@ -97,6 +97,7 @@ public class PublicationBuilder {
             message.sourceBodyHash(),
             message.externalSourceUri(),
             message.forwardAttribution(),
+            message.replyQuoteHtml(),
             message.sourceData(),
             List.of(),
             List.of()

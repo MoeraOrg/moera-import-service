@@ -220,7 +220,7 @@ class TelegramMessageMapperTest {
     }
 
     @Test
-    void prependsSelectedQuoteWithOriginalChannelLinkToVideoCaption() {
+    void keepsSelectedQuoteWithOriginalChannelLinkSeparateFromVideoCaption() {
         long originalChatId = -1_000_000_001_001L;
         TdApi.MessageVideo video = new TdApi.MessageVideo();
         video.video = new TdApi.Video();
@@ -243,9 +243,10 @@ class TelegramMessageMapperTest {
 
         var mapped = ((TelegramMappingResult.Mapped) mapper.map(telegram)).message();
 
-        assertThat(mapped.body()).isEqualTo("<blockquote cite=\"https://t.me/news/6660?single\">"
+        assertThat(mapped.body()).isEqualTo("<p>Commentary</p>");
+        assertThat(mapped.replyQuoteHtml()).isEqualTo("<blockquote cite=\"https://t.me/news/6660?single\">"
             + "<a href=\"https://t.me/news/6660?single\">"
-            + "News &amp; &lt;Notes&gt;</a><br><b>Excel</b> &lt; 10</blockquote><p>Commentary</p>");
+            + "News &amp; &lt;Notes&gt;</a><br><b>Excel</b> &lt; 10</blockquote>");
         assertThat(mapped.forwardAttribution()).isNull();
         assertThat(mapped.media()).extracting(SourceMedia::sourceId).containsExactly("video");
     }
@@ -258,7 +259,11 @@ class TelegramMessageMapperTest {
             0, 0, new TdApi.TextQuote(text(excerpt), 0, true), 0, "", null, 0, null
         );
 
-        assertThat(mapped(telegram).body()).isEqualTo("<blockquote>" + excerpt + "</blockquote><p>Response</p>");
+        var mapped = mapped(telegram);
+
+        assertThat(mapped.body()).isEqualTo("<p>Response</p>");
+        assertThat(mapped.replyQuoteHtml()).isEqualTo("<blockquote>" + excerpt + "</blockquote>");
+        assertThat(mapped.sourceData().has("hasReplyQuote")).isFalse();
     }
 
     @Test
@@ -271,10 +276,8 @@ class TelegramMessageMapperTest {
 
         var initial = mapped(telegram);
 
-        assertThat(initial.body())
-            .isEqualTo(
-                "<blockquote>Сегодня Excel — один из камней, на которых стоит Micr…</blockquote><p>Response</p>"
-            );
+        assertThat(initial.replyQuoteHtml())
+            .isEqualTo("<blockquote>Сегодня Excel — один из камней, на которых стоит Micr…</blockquote>");
         original.text.text += " Продолжение оригинального поста.";
         assertThat(mapped(telegram).sourceBodyHash()).containsExactly(initial.sourceBodyHash());
     }
@@ -291,8 +294,7 @@ class TelegramMessageMapperTest {
             0, 0, new TdApi.TextQuote(quote, 0, false), 0, "", null, 0, null
         );
 
-        assertThat(mapped(telegram).body())
-            .isEqualTo("<blockquote><b>" + excerpt + "</b>…</blockquote><p>Response</p>");
+        assertThat(mapped(telegram).replyQuoteHtml()).isEqualTo("<blockquote><b>" + excerpt + "</b>…</blockquote>");
     }
 
     @Test
@@ -307,10 +309,8 @@ class TelegramMessageMapperTest {
             0, 0, new TdApi.TextQuote(quote, 0, false), 0, "", null, 0, null
         );
 
-        assertThat(mapped(telegram).body())
-            .isEqualTo(
-                "<blockquote>Сегодня Excel — один из камней, на которых стоит http…</blockquote><p>Response</p>"
-            );
+        assertThat(mapped(telegram).replyQuoteHtml())
+            .isEqualTo("<blockquote>Сегодня Excel — один из камней, на которых стоит http…</blockquote>");
     }
 
     @Test

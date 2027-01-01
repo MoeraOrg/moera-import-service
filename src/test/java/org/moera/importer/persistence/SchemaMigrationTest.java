@@ -23,6 +23,96 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class SchemaMigrationTest extends PostgresIntegrationTest {
 
     @Test
+    void v018SchedulesOnlyPublishedPostingsWithRepeatedVisibleReplyQuotes() throws SQLException {
+        String schema = "reply_updates_" + UUID.randomUUID().toString().replace("-", "");
+        String quote = "<blockquote cite=\"https://t.me/news/42?single\">"
+            + "<a href=\"https://t.me/news/42?single\">News</a><br>Original</blockquote>";
+        try {
+            flyway(schema, MigrationVersion.fromVersion("17")).migrate();
+            try (Connection connection = openConnection(); var statement = connection.createStatement()) {
+                statement.execute("SET search_path TO " + schema);
+                statement.execute("""
+                    INSERT INTO channels (source_type, source_uri, access_state, subscription_state)
+                    VALUES ('TELEGRAM', 'https://t.me/channel', 'GRANTED', 'ACTIVE');
+                    INSERT INTO destinations (node_name) VALUES ('node_0');
+                    INSERT INTO mirrors (channel_id, destination_id, feeds) VALUES (1, 1, ARRAY['timeline']);
+                    INSERT INTO publications (mirror_id, destination_post_id, revision, published_revision,
+                                              destination_created_at)
+                    VALUES (1, 'album', 3, 3, now()), (1, 'distinct', 0, 0, now()), (1, 'ordinary', 0, 0, now()),
+                           (1, NULL, 0, NULL, NULL), (1, 'removed', 0, 0, now()),
+                           (1, 'retained', 2, 2, now() - interval '2 days');
+                    UPDATE publications SET attempts = 3, last_error = 'failed', failure_type = 'Temporary',
+                        failure_started_at = now() WHERE destination_post_id = 'album';
+                    INSERT INTO messages (channel_id, source_id, published_at, body, body_format,
+                                          source_body_hash, deleted)
+                    SELECT 1, id::text, now(), body, 'HTML', decode(repeat('01', 32), 'hex'), id IN (11, 13)
+                    FROM (VALUES (1, '%1$s<p>Caption</p>'), (2, '%1$s'), (3, '%1$s'),
+                                 (4, '%1$s'), (5, '%2$s'), (6, ''), (7, ''),
+                                 (8, '%1$s'), (9, '%1$s'), (10, '%1$s'), (11, '%1$s'), (12, '%1$s'), (13, '%1$s'))
+                         AS items(id, body) ORDER BY items.id;
+                    INSERT INTO publication_messages (publication_id, message_id, position)
+                    VALUES (1, 1, 0), (1, 2, 1), (1, 3, 2), (2, 4, 0), (2, 5, 1), (3, 6, 0), (3, 7, 1),
+                           (4, 8, 0), (4, 9, 1), (5, 10, 0), (5, 11, 1), (6, 12, 0), (6, 13, 1);
+                    UPDATE publication_messages SET deletion_cutoff = now() - interval '1 day' WHERE message_id = 13;
+                    """.formatted(quote, quote.replace("Original", "Different")));
+            }
+
+            flyway(schema, null).migrate();
+
+            assertThat(queryStrings("""
+                SELECT destination_post_id || ':' || revision || ':' || published_revision FROM %s.publications
+                WHERE next_attempt_at <= now() AND attempts = 0 AND last_error IS NULL
+                  AND failure_type IS NULL AND failure_started_at IS NULL
+                """.formatted(schema))).containsExactlyInAnyOrder("album:4:3", "retained:3:2");
+            assertThat(queryStrings("""
+                SELECT id::text FROM %s.publications WHERE revision = 0 AND next_attempt_at IS NULL
+                """.formatted(schema))).containsExactlyInAnyOrder("2", "3", "4", "5");
+        } finally {
+            dropSchema(schema);
+        }
+    }
+
+    @Test
+    void v018SeparatesOnlyIdentifiableRepliesAndPreservesNestedQuotes() throws SQLException {
+        String schema = "replies_" + UUID.randomUUID().toString().replace("-", "");
+        String linked = "<blockquote cite=\"https://t.me/news/42?single\">"
+            + "<a href=\"https://t.me/news/42?single\">News</a><br><blockquote>Nested</blockquote>☀</blockquote>";
+        String unlinked = "<blockquote>Original</blockquote>";
+        try {
+            flyway(schema, MigrationVersion.fromVersion("17")).migrate();
+            try (Connection connection = openConnection(); var statement = connection.createStatement()) {
+                statement.execute("SET search_path TO " + schema);
+                statement.execute("""
+                    INSERT INTO channels (source_type, source_uri, access_state, subscription_state)
+                    VALUES ('TELEGRAM', 'https://t.me/channel', 'GRANTED', 'ACTIVE');
+                    INSERT INTO messages (channel_id, source_id, published_at, body, body_format,
+                                          source_body_hash, source_data)
+                    VALUES (1, 'one', now(), '%1$s%2$s', 'HTML', decode(repeat('01', 32), 'hex'), '{}'),
+                           (1, 'two', now(), '%2$s', 'HTML', decode(repeat('02', 32), 'hex'),
+                            '{"hasReplyQuote":true,"mediaAlbumId":7}'),
+                           (1, 'three', now(), '%2$s', 'HTML', decode(repeat('03', 32), 'hex'), '{}'),
+                           (1, 'four', now(), '%1$s', 'PLAIN_TEXT', decode(repeat('04', 32), 'hex'), '{}');
+                    """.formatted(linked, unlinked));
+            }
+
+            flyway(schema, null).migrate();
+
+            assertThat(queryStrings("""
+                SELECT source_id || ':' || coalesce(to_jsonb(m)->>'reply_quote_html', '') || ':' || body
+                FROM %s.messages m
+                """.formatted(schema))).containsExactlyInAnyOrder(
+                    "one:" + linked + ":" + unlinked, "two:" + unlinked + ":", "three::" + unlinked, "four::" + linked
+                );
+            assertThat(queryStrings("""
+                SELECT source_data::text FROM %s.messages
+                WHERE source_id = 'two' AND revision = 0 AND source_body_hash = decode(repeat('02', 32), 'hex')
+                """.formatted(schema))).containsExactly("{\"mediaAlbumId\": 7}");
+        } finally {
+            dropSchema(schema);
+        }
+    }
+
+    @Test
     void existingChannelsKeepTimeGroupingEnabledAfterMigration() throws SQLException {
         String schema = "channel_grouping_" + UUID.randomUUID().toString().replace("-", "");
         try {

@@ -129,7 +129,8 @@ public class TelegramSourceAdapter implements SourceAdapter {
 
     @Override
     public GroupingRelation groupingRelation(SourceMessage previous, SourceMessage next) {
-        if (!TelegramForwardAttribution.sameSource(previous.forwardAttribution(), next.forwardAttribution())) {
+        if (!TelegramForwardAttribution.sameSource(previous.forwardAttribution(), next.forwardAttribution())
+            || !Objects.equals(previous.replyQuoteHtml(), next.replyQuoteHtml())) {
             return GroupingRelation.MUST_SEPARATE;
         }
         long previousAlbum = previous.sourceData().path("mediaAlbumId").asLong(0);

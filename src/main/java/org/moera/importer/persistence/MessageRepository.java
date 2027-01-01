@@ -125,6 +125,7 @@ public class MessageRepository {
                 message.forwardAttribution() != null ? message.forwardAttribution().name() : null)
             .set(MESSAGES.FORWARD_URI,
                 message.forwardAttribution() != null ? message.forwardAttribution().uri() : null)
+            .set(MESSAGES.REPLY_QUOTE_HTML, message.replyQuoteHtml())
             .set(MESSAGES.SOURCE_DATA, jooqMappings.json(message.sourceData()))
             .returning()
             .fetchSingle();
@@ -266,6 +267,7 @@ public class MessageRepository {
             || !Objects.equals(record.getExternalSourceUri(), message.externalSourceUri())
             || !Objects.equals(record.getForwardName(), forwardName(message))
             || !Objects.equals(record.getForwardUri(), forwardUri(message))
+            || !Objects.equals(record.getReplyQuoteHtml(), message.replyQuoteHtml())
             || !linkPreviewsEqual(storedLinkPreviews, message.linkPreviews());
     }
 
@@ -389,6 +391,7 @@ public class MessageRepository {
             .set(MESSAGES.EXTERNAL_SOURCE_URI, message.externalSourceUri())
             .set(MESSAGES.FORWARD_NAME, forwardName(message))
             .set(MESSAGES.FORWARD_URI, forwardUri(message))
+            .set(MESSAGES.REPLY_QUOTE_HTML, message.replyQuoteHtml())
             .set(MESSAGES.SOURCE_DATA, jooqMappings.json(message.sourceData()))
             .set(MESSAGES.UPDATED_AT, jooqMappings.offsetDateTime(Instant.now()))
             .where(MESSAGES.ID.eq(messageId))
@@ -407,6 +410,7 @@ public class MessageRepository {
             .set(MESSAGES.EXTERNAL_SOURCE_URI, message.externalSourceUri())
             .set(MESSAGES.FORWARD_NAME, forwardName(message))
             .set(MESSAGES.FORWARD_URI, forwardUri(message))
+            .set(MESSAGES.REPLY_QUOTE_HTML, message.replyQuoteHtml())
             .set(MESSAGES.SOURCE_DATA, jooqMappings.json(message.sourceData()))
             .set(MESSAGES.UPDATED_AT, jooqMappings.offsetDateTime(Instant.now()))
             .where(MESSAGES.ID.eq(messageId))

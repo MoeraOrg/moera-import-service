@@ -112,6 +112,7 @@ public class JooqMappings {
             record.getForwardName() != null
                 ? new ForwardAttribution(record.getForwardName(), record.getForwardUri())
                 : null,
+            record.getReplyQuoteHtml(),
             jsonNode(record.getSourceData()),
             instant(record.getCreatedAt()),
             instant(record.getUpdatedAt())
